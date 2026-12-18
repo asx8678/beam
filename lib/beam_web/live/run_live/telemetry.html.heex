@@ -1,0 +1,235 @@
+<div
+  :if={@effort_mismatch}
+  id="effort-mismatch-alert"
+  role="alert"
+  class="mt-3 rounded-lg border border-amber-300 bg-amber-50 p-2.5 text-xs text-amber-950"
+>
+  <div class="font-semibold">Effort Mismatch Alert · Zero silent Opus spend</div>
+  <p class="mt-0.5 leading-snug text-amber-900">
+    <%= if @has_pending_effort_decision? do %>
+      Action required in pinned blocker banner above. Zero silent Opus spend occurred.
+    <% else %>
+      {@effort_mismatch["message"] ||
+        "Requested effort (#{@effort_mismatch["requested_effort"] || @run.requested_effort}) could not be verified on active ACP session. Zero silent Opus spend occurred."}
+    <% end %>
+  </p>
+  <p
+    :if={is_binary(@effort_mismatch["badge"]) and @effort_mismatch["badge"] != ""}
+    class="mt-1 inline-block rounded bg-amber-200/80 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-amber-950"
+  >
+    {@effort_mismatch["badge"]}
+  </p>
+</div>
+<div
+  :if={@run.metering_delayed or @budget_summary.metering_delayed}
+  id="delayed-metering-warning"
+  role="alert"
+  class="mt-2.5 rounded-lg border border-amber-300 bg-amber-50 p-2 text-xs text-amber-950"
+>
+  <div class="font-semibold">Delayed-Metering Uncertainty</div>
+  <p class="mt-0.5 text-[11px] leading-snug text-amber-900">
+    Provider usage metering is delayed. New paid dispatches stop at {RunComponents.format_bps_pct(
+      @budget_summary.credit_stop_threshold_bps
+    )} ({RunComponents.format_credits(@budget_summary.effective_credit_stop_cap_micros)}).
+  </p>
+  <p
+    :if={@budget_summary.credit_threshold_reached?}
+    class="mt-1 font-mono text-[11px] font-semibold text-rose-800"
+  >
+    Paid-dispatch halt active at threshold.
+  </p>
+</div>
+<details id="run-stats" class="disclosure" phx-mounted={JS.ignore_attributes("open")}>
+  <% complete = Enum.count(@tasks, &(&1.status == "completed")) %>
+  <summary>
+    <span class="task-progress">
+      <progress aria-label="Tasks completed" max={max(length(@tasks), 1)} value={complete}></progress>
+      {if @tasks == [], do: "No tasks yet", else: "#{complete} of #{length(@tasks)} done"}
+    </span>
+    <span>{@worker_metrics.active} active {if @worker_metrics.active == 1,
+      do: "worker",
+      else: "workers"}</span>
+    <span>{RunComponents.format_credits(@budget_summary.credits_reported_total_micros)} reported</span>
+    <small>Run details</small><.icon name={:down} />
+  </summary>
+
+  <section
+    id="telemetry-budget-strip"
+    aria-label="Live telemetry and budget"
+    class="run-metrics"
+  >
+    <!-- 1. Planner & Effort -->
+    <div class="rounded-xl border border-slate-200 bg-white p-4 shadow-xs">
+      <div class="flex items-center justify-between gap-2">
+        <span class="text-[11px] font-semibold uppercase tracking-wide text-slate-600">
+          Active Planner
+        </span>
+        <span class="rounded bg-slate-100 px-2 py-0.5 font-mono text-xs font-semibold text-slate-900">
+          {RunComponents.planner_label(@run.active_planner)}
+        </span>
+      </div>
+
+      <dl class="mt-2.5 space-y-1 text-xs">
+        <div class="flex items-center justify-between gap-2">
+          <dt class="text-slate-600">Effort (req &rarr; active)</dt>
+          <dd class="font-mono font-medium text-slate-900">
+            {@run.requested_effort} &rarr; {@run.active_effort}
+          </dd>
+        </div>
+        <div class="flex items-center justify-between gap-2">
+          <dt class="text-slate-600">Fallback Policy</dt>
+          <dd class="font-mono text-[11px] text-slate-700">{@run.effort_fallback_policy}</dd>
+        </div>
+      </dl>
+    </div>
+
+    <!-- 2. Worker Pool & Adaptive Scaling -->
+    <div class="rounded-xl border border-slate-200 bg-white p-4 shadow-xs">
+      <div class="flex items-center justify-between gap-2">
+        <span class="text-[11px] font-semibold uppercase tracking-wide text-slate-600">
+          Workers &amp; Scaling
+        </span>
+        <RunComponents.status_badge
+          status={
+            if @run.pause_new_work,
+              do: "paused",
+              else: to_string(@scheduler_status.backpressure_state)
+          }
+          kind={:generic}
+        />
+      </div>
+
+      <div class="mt-2.5 flex items-baseline gap-1.5 font-mono tabular-nums">
+        <span class="text-lg font-bold text-slate-950">{@worker_metrics.active}</span>
+        <span class="text-xs text-slate-600" aria-hidden="true">/</span>
+        <span class="text-sm font-semibold text-slate-700">{@worker_metrics.requested}</span>
+        <span class="text-xs text-slate-600">
+          (cap {@scheduler_status.admission_limit})
+        </span>
+      </div>
+      <p class="text-[11px] text-slate-600">Active / Requested (Admission Cap)</p>
+
+      <dl class="mt-2.5 space-y-1 border-t border-slate-100 pt-2 text-xs">
+        <div class="flex items-center justify-between">
+          <dt class="text-slate-600">Queued tasks</dt>
+          <dd class="font-mono font-semibold text-slate-900 tabular-nums">
+            {@worker_metrics.queued}
+          </dd>
+        </div>
+        <div class="flex items-center justify-between">
+          <dt class="text-slate-600">Verify slot reserved</dt>
+          <dd class="font-mono text-slate-700 tabular-nums">
+            {@scheduler_status.reserved_verify_slots}
+          </dd>
+        </div>
+      </dl>
+    </div>
+
+    <!-- 3. Risk & Opus Turn Budget -->
+    <div class="rounded-xl border border-slate-200 bg-white p-4 shadow-xs">
+      <div class="flex items-center justify-between gap-2">
+        <span class="text-[11px] font-semibold uppercase tracking-wide text-slate-600">
+          Opus Turn Budget
+        </span>
+        <RunComponents.risk_badge
+          risk={@run.risk_category}
+          reason={clean_backticks(@run.risk_reason)}
+          reclassified={@risk_reclassified?}
+        />
+      </div>
+
+      <div class="mt-2.5 font-mono text-xs text-slate-900 tabular-nums">
+        <span class="font-semibold">Opus turns:</span>
+        <span>{@budget_summary.opus_turns_spent} spent</span>
+        <span class="text-slate-600" aria-hidden="true">/</span>
+        <span>{@budget_summary.opus_turns_reserved} reserved</span>
+        <span class="text-slate-600" aria-hidden="true">/</span>
+        <span class="font-semibold text-slate-950">{@budget_summary.opus_turns_remaining} remaining</span>
+        <span class="text-slate-600">(allowance {@budget_summary.opus_turn_allowance})</span>
+      </div>
+
+      <p
+        :if={@budget_summary.opus_final_review_required}
+        class="mt-1.5 text-[11px] text-slate-700"
+      >
+        Critical final review:
+        <%= if @budget_summary.final_review_satisfied? do %>
+          <span class="font-semibold text-emerald-800">Satisfied</span>
+        <% else %>
+          <span class="font-semibold text-rose-800">Required before publish</span>
+        <% end %>
+      </p>
+
+      <details
+        id="run-escalations-details"
+        open={@escalations_open?}
+        class="mt-2 border-t border-slate-100 pt-2 text-xs"
+      >
+        <summary
+          id="run-escalations-summary"
+          phx-click="toggle_escalations_details"
+          class="cursor-pointer font-medium text-slate-700 hover:text-slate-950"
+        >
+          Escalation reasons ({length(@escalation_reasons)})
+        </summary>
+        <%= if @escalation_reasons == [] do %>
+          <p class="mt-1 text-[11px] text-slate-600">Zero Opus escalations recorded.</p>
+        <% else %>
+          <ul class="mt-1.5 space-y-1 text-[11px] text-slate-700">
+            <li :for={reason <- @escalation_reasons} class="rounded bg-slate-50 px-2 py-1">
+              <span class="font-mono font-semibold">{reason.label}</span>: {reason.detail}
+            </li>
+          </ul>
+        <% end %>
+      </details>
+    </div>
+
+    <!-- 4. Reported Credits & Delayed-Metering Uncertainty -->
+    <div class="rounded-xl border border-slate-200 bg-white p-4 shadow-xs">
+      <div class="flex items-center justify-between gap-2">
+        <span class="text-[11px] font-semibold uppercase tracking-wide text-slate-600">
+          Credits &amp; Metering
+        </span>
+        <span class="font-mono text-[11px] text-slate-600 tabular-nums">
+          cap {RunComponents.format_bps_pct(@budget_summary.credit_stop_threshold_bps)}
+        </span>
+      </div>
+
+      <dl class="mt-2 space-y-1 text-xs tabular-nums">
+        <div class="flex items-center justify-between">
+          <dt class="text-slate-600">Reported total</dt>
+          <dd class="font-mono font-semibold text-slate-950">
+            {RunComponents.format_credits(@budget_summary.credits_reported_total_micros)}
+          </dd>
+        </div>
+        <div class="flex items-center justify-between">
+          <dt class="text-slate-600">Outstanding est.</dt>
+          <dd class="font-mono text-slate-800">
+            {RunComponents.format_credits(@budget_summary.credits_estimated_outstanding_micros)}
+          </dd>
+        </div>
+        <div class="flex items-center justify-between">
+          <dt class="text-slate-600">Spending target</dt>
+          <dd class="font-mono text-slate-700">
+            {RunComponents.format_credits(@budget_summary.credit_limit_micros)}
+          </dd>
+        </div>
+      </dl>
+
+      <%= if @reported_credits_by_model != [] do %>
+        <div class="mt-2 flex flex-wrap gap-1.5 border-t border-slate-100 pt-2 font-mono text-[10px] text-slate-700 tabular-nums">
+          <span
+            :for={{model_id, micros} <- @reported_credits_by_model}
+            class="rounded bg-slate-100 px-1.5 py-0.5"
+          >
+            {RunComponents.planner_label(model_id)}: {RunComponents.format_credits(micros)}
+          </span>
+        </div>
+      <% else %>
+        <p class="mt-2 border-t border-slate-100 pt-2 font-mono text-[11px] text-slate-600 tabular-nums">
+          0.0000 cr reported yet
+        </p>
+      <% end %>
+    </div>
+  </section>
+</details>

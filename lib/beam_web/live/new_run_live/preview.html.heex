@@ -1,0 +1,112 @@
+<section id="pre-launch-preview" class="launch-preview" aria-label="Run preview">
+  <div class="preview-heading">
+    <h2>Run preview</h2><small>No model calls during preview</small>
+  </div>
+  <div class="preview-facts">
+    <div>
+      <h3>Execution</h3>
+      <%= if @form_data["mode"] == "pr_review" do %>
+        <.status_badge status="read_only" label="Read-only PR Review" /><p>
+          No edits or publishing
+        </p>
+      <% else %>
+        <.status_badge status="ready" label="Goal / Bug Fix" /><p>Isolated worktrees for edits</p>
+      <% end %>
+    </div>
+    <div>
+      <h3>Sandbox</h3>
+      <%= case @preflight.sandbox.status do %>
+        <% :blocked_fail_closed -> %>
+          <strong class="text-amber-950">Blocked — Fail-Closed (No Linux Worker)</strong>
+          <p>
+            Offline tests need a Linux worker.
+            <.link class="underline" navigate={~p"/settings"}>Check setup</.link>
+          </p>
+        <% status when status in [:ok, :fake_runner] -> %>
+          <strong>ExSandbox · Bubblewrap on Linux · Offline</strong>
+          <p>{if status == :fake_runner, do: "Test adapter · "}{@preflight.sandbox.profile}</p>
+        <% :pending -> %>
+          <p role="status">Checking sandbox…</p>
+        <% _ -> %>
+          <p>
+            Sandbox not verified.
+            <.link class="underline" navigate={~p"/settings"}>Check setup</.link>
+          </p>
+      <% end %>
+    </div>
+    <div>
+      <h3>Initial risk</h3>
+      <RunComponents.risk_badge
+        risk={@preview.risk.risk_category}
+        reason={clean_backticks(@preview.risk.reason_summary)}
+      />
+      <p>
+        Opus allowance: {@preview.risk.opus_turn_allowance} {if @preview.risk.opus_turn_allowance ==
+                                                                  1, do: "turn", else: "turns"}
+      </p>
+    </div>
+  </div>
+  <p :if={@preview.risk.risk_category != "routine"}>
+    {clean_backticks(@preview.risk.reason_summary)}
+  </p>
+  <p :if={@preview.risk.opus_final_review_required} class="text-rose-800">
+    Critical review required. One Opus turn is reserved for the final candidate commit.
+  </p>
+  <div class="preview-refs">
+    <.icon name={:branch} />
+    <div>
+      <%= if @preview.base_commit_sha do %>
+        <div class="space-y-1">
+          <RunComponents.sha_badge
+            id="preview-base-sha"
+            sha={@preview.base_commit_sha}
+            label="base"
+            show_full={true}
+          />
+        </div>
+        <div :if={@preview.head_commit_sha} class="space-y-1">
+          <RunComponents.sha_badge
+            id="preview-head-sha"
+            sha={@preview.head_commit_sha}
+            label="head"
+            show_full={true}
+          />
+        </div>
+        <div
+          :if={@preview.head_ref_warning}
+          id="preview-pr-head-warning"
+          role="status"
+          class="rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-950"
+        >
+          <%= case @preview.head_ref_warning do %>
+            <% :missing_pr_ref -> %>
+              <span class="font-semibold">PR head ref pending</span>
+              — enter a PR Head Ref / Branch to preview and pin the head commit (not duplicating base SHA).
+            <% {:unresolved_pr_ref, ref} -> %>
+              <span class="font-semibold">PR head ref unresolved locally:</span>
+              <code class="rounded bg-amber-100 px-1 py-0.5 font-mono text-[11px] text-amber-950">{ref}</code>
+              is not in the local mirror yet and will be resolved at launch (not substituting base SHA).
+          <% end %>
+        </div>
+      <% else %>
+        <p class="text-xs text-slate-600">
+          <%= case @preview.commit_note do %>
+            <% {:remote_fetch, ref} -> %>
+              Commit SHA for
+              <code class="rounded bg-slate-100 px-1 py-0.5 font-mono text-[11px] text-slate-900">{ref}</code>
+              will be fetched and pinned from origin at launch.
+            <% {:ref_not_local, ref} -> %>
+              Ref
+              <code class="rounded bg-slate-100 px-1 py-0.5 font-mono text-[11px] text-slate-900">{ref}</code>
+              not yet in local mirror; will resolve and pin at launch.
+            <% :select_project -> %>
+              Select or confirm a project to preview exact pinned commit SHAs.
+            <% _ -> %>
+              Commit SHA will be pinned from origin at launch.
+          <% end %>
+        </p>
+      <% end %>
+    </div>
+    <small :if={@selected_project}>Policy v{@selected_project.policy_version}</small>
+  </div>
+</section>

@@ -1,7 +1,9 @@
 defmodule Beam.SchedulerTest do
   use Beam.DataCase, async: false
 
-  alias Beam.{Repo, Scheduler}
+  import ExUnit.CaptureLog
+
+  alias Beam.{RecoveryBoot, Repo, Scheduler}
   alias Beam.Scheduler.{AdmissionController, HostPressure}
 
   alias Beam.Schemas.{
@@ -479,8 +481,20 @@ defmodule Beam.SchedulerTest do
         })
 
       _paid_inv = insert_task!(credit_run, credit_rev, %{logical_key: "paid_inv", priority: 1})
-      v1 = insert_task!(credit_run, credit_rev, %{logical_key: "verify_1", kind: "verify", priority: 50})
-      v2 = insert_task!(credit_run, credit_rev, %{logical_key: "verify_2", kind: "verify", priority: 51})
+
+      v1 =
+        insert_task!(credit_run, credit_rev, %{
+          logical_key: "verify_1",
+          kind: "verify",
+          priority: 50
+        })
+
+      v2 =
+        insert_task!(credit_run, credit_rev, %{
+          logical_key: "verify_2",
+          kind: "verify",
+          priority: 51
+        })
 
       assert {:ok, %{task: claimed_v1, attempt: v1_att}} =
                Scheduler.claim_next_task(credit_run.id, admission_limit: 4, broadcast: false)
@@ -718,7 +732,10 @@ defmodule Beam.SchedulerTest do
 
       # Elevated memory pressure halves 4 -> 2
       ctrl = AdmissionController.on_host_pressure(ctrl, :elevated)
-      elev_policy = AdmissionController.compute_policy(ctrl, has_ready_verify: true, active_verify: 0)
+
+      elev_policy =
+        AdmissionController.compute_policy(ctrl, has_ready_verify: true, active_verify: 0)
+
       assert elev_policy.admission_limit == 2
       assert elev_policy.reserved_verify_slots == 1
       assert elev_policy.effective_non_verify_cap == 1
@@ -726,7 +743,10 @@ defmodule Beam.SchedulerTest do
 
       # Critical OOM pressure halts admissions to 0
       ctrl = AdmissionController.on_host_pressure(ctrl, :critical)
-      crit_policy = AdmissionController.compute_policy(ctrl, has_ready_verify: true, active_verify: 0)
+
+      crit_policy =
+        AdmissionController.compute_policy(ctrl, has_ready_verify: true, active_verify: 0)
+
       assert crit_policy.admission_limit == 0
       assert crit_policy.reserved_verify_slots == 0
       assert crit_policy.backpressure_state == :critical_paused
@@ -768,6 +788,210 @@ defmodule Beam.SchedulerTest do
       assert throttled.backpressure_state == :throttled
 
       GenServer.stop(pid)
+    end
+  end
+
+  describe "per-profile credit cap, task budget cap, sandbox_slot check, lease renewal & synchronous RecoveryBoot" do
+    test "enforces per-profile est_credits against stop_cap and enforces task.budget_cap_micros at claim time" do
+      # Limit 1_000_000, bps 9000, metering_delayed: true -> stop_cap = 900_000
+      # Outstanding 888_000 -> remaining headroom = 12_000 (fits haiku_read_only=10_000, exceeds haiku_edit=15_000)
+      %{run: run, rev: rev} =
+        seed_run!(%{
+          credit_limit_micros: 1_000_000,
+          credit_stop_threshold_bps: 9000,
+          credits_estimated_outstanding_micros: 888_000,
+          metering_delayed: true
+        })
+
+      _high_cost_edit =
+        insert_task!(run, rev, %{
+          logical_key: "edit_too_expensive",
+          kind: "edit",
+          priority: 1,
+          write_paths_json: ~s(["lib/a.ex"])
+        })
+
+      _tiny_cap_inv =
+        insert_task!(run, rev, %{
+          logical_key: "inv_over_task_cap",
+          kind: "investigate",
+          priority: 2,
+          budget_cap_micros: 5_000
+        })
+
+      affordable_inv =
+        insert_task!(run, rev, %{
+          logical_key: "inv_affordable",
+          kind: "investigate",
+          priority: 3,
+          budget_cap_micros: 10_000
+        })
+
+      # Skips haiku_edit (15k > 12k headroom) and inv_over_task_cap (10k > 5k budget_cap_micros), claims inv_affordable!
+      assert {:ok, %{task: claimed}} =
+               Scheduler.claim_next_task(run.id, admission_limit: 4, broadcast: false)
+
+      assert claimed.id == affordable_inv.id
+
+      # Remaining headroom is now 2_000 -> no more paid tasks claimable
+      assert {:noop, :no_eligible_task} =
+               Scheduler.claim_next_task(run.id, admission_limit: 4, broadcast: false)
+    end
+
+    test "has_ready_verify_task? checks sandbox_slot availability and renew_lock_lease extends lease & heartbeat" do
+      %{run: run, rev: rev} = seed_run!()
+
+      inv1 = insert_task!(run, rev, %{logical_key: "inv_a", priority: 10})
+      inv2 = insert_task!(run, rev, %{logical_key: "inv_b", priority: 11})
+
+      _verify =
+        insert_task!(run, rev, %{logical_key: "ver_blocked_by_slot", kind: "verify", priority: 50})
+
+      # Hold sandbox_slot externally (e.g. an edit integration holds sandbox_slot)
+      now = Validations.utc_now_usec()
+      now_iso = Validations.iso8601_usec(now)
+      exp_iso = Validations.iso8601_usec(DateTime.add(now, 60, :second))
+
+      holder_attempt =
+        %TaskAttempt{}
+        |> TaskAttempt.changeset(%{
+          run_id: run.id,
+          task_id: inv1.id,
+          attempt_number: 99,
+          plan_revision: 1,
+          worker_node: "integrator:1",
+          base_commit_sha: @base_sha,
+          process_status: "exited_ok",
+          outcome_status: "completed_valid",
+          heartbeat_at: DateTime.add(now, -30, :second)
+        })
+        |> Repo.insert!()
+
+      Repo.query!(
+        """
+        UPDATE resource_locks
+        SET owner_run_id = ?1, owner_attempt_id = ?2, owner_token = 'int-tok', acquired_at = ?3, lease_expires_at = ?4
+        WHERE lock_name = 'sandbox_slot'
+        """,
+        [run.id, holder_attempt.id, now_iso, exp_iso]
+      )
+
+      # Because sandbox_slot is held, verify cannot run -> both admission_limit=2 slots are available to investigations!
+      assert {:ok, %{task: c1}} =
+               Scheduler.claim_next_task(run.id, admission_limit: 2, broadcast: false)
+
+      assert {:ok, %{task: c2}} =
+               Scheduler.claim_next_task(run.id, admission_limit: 2, broadcast: false)
+
+      assert Enum.sort([c1.id, c2.id]) == Enum.sort([inv1.id, inv2.id])
+
+      # renew_lock_lease extends lease_expires_at and refreshes task_attempts.heartbeat_at
+      future_now = DateTime.add(now, 20, :second)
+
+      assert :ok =
+               Scheduler.renew_lock_lease("sandbox_slot", holder_attempt.id,
+                 lease_ttl_sec: 300,
+                 now_utc: future_now
+               )
+
+      renewed_lock = Repo.get!(ResourceLock, "sandbox_slot")
+
+      assert DateTime.compare(renewed_lock.lease_expires_at, DateTime.add(now, 300, :second)) ==
+               :gt
+
+      renewed_att = Repo.get!(TaskAttempt, holder_attempt.id)
+      assert renewed_att.heartbeat_at == future_now
+
+      # Wrong owner cannot renew lock
+      assert {:error, :lock_not_owned} =
+               Scheduler.renew_lock_lease("sandbox_slot", "wrong-attempt-id")
+    end
+
+    @tag :wal_db
+    test "synchronous RecoveryBoot fails boot on error, gates Scheduler ticks until ready, and ticks expire stale approvals" do
+      with_wal_db(fn repo_pid ->
+        %{run: run, rev: rev} = seed_run!()
+        task = insert_task!(run, rev, %{logical_key: "tick_claimed_inv", priority: 10})
+
+        # Insert an already-expired pending_decision on a separate task
+        blocked_task =
+          insert_task!(run, rev, %{logical_key: "expiring_task", status: "awaiting_approval"})
+
+        past = DateTime.add(Validations.utc_now_usec(), -120, :second)
+
+        expired_dec =
+          %PendingDecision{}
+          |> PendingDecision.changeset(%{
+            run_id: run.id,
+            task_id: blocked_task.id,
+            decision_kind: "scope_expansion",
+            policy_outcome: "approval_needed",
+            policy_version: 1,
+            base_commit_sha: @base_sha,
+            candidate_commit_sha: @head_sha,
+            inputs_digest: @inputs_digest,
+            request_binding_digest: Validations.sha256_hex("expired-tick-dec"),
+            action_type: "scope_expansion",
+            resource_canonical: %{},
+            exact_operation: "Expand scope",
+            what_leaves_machine: "None",
+            what_test_receives: "None",
+            agent_rationale: "Need scope",
+            status: "pending",
+            expires_at: past
+          })
+          |> Repo.insert!()
+
+        # 1. Synchronous RecoveryBoot fails boot ({:error, reason}) when reconcile fails
+        Process.flag(:trap_exit, true)
+
+        log =
+          capture_log(fn ->
+            assert {:error, :simulated_reconcile_failure} =
+                     RecoveryBoot.start_link(
+                       name: nil,
+                       reconcile_fn: fn _opts -> {:error, :simulated_reconcile_failure} end
+                     )
+          end)
+
+        assert log =~ "simulated_reconcile_failure"
+
+        # 2. Scheduler starts with ticks disabled by default until RecoveryBoot signals enable_ticks/1
+        parent = self()
+
+        {:ok, sched_pid} =
+          Scheduler.start_link(
+            name: nil,
+            dynamic_repo: repo_pid,
+            tick_interval_ms: 40,
+            enable_tick: false,
+            dispatch_fn: fn claimed -> send(parent, {:tick_dispatched, claimed.task.id}) end
+          )
+
+        assert Scheduler.status(sched_pid).enable_tick == false
+        refute_receive {:tick_dispatched, _}, 120
+
+        # 3. Booting RecoveryBoot synchronously reconciles and enables Scheduler ticks
+        {:ok, boot_pid} =
+          RecoveryBoot.start_link(
+            name: nil,
+            dynamic_repo: repo_pid,
+            boot_runs: false,
+            scheduler: sched_pid
+          )
+
+        assert RecoveryBoot.status(boot_pid).status == :ready
+        assert Scheduler.status(sched_pid).enable_tick == true
+
+        # Scheduler tick claims runnable task AND expires stale pending_decision
+        task_id = task.id
+        assert_receive {:tick_dispatched, ^task_id}, 2_000
+        assert Repo.get!(PendingDecision, expired_dec.id).status == "expired"
+        assert Repo.get!(OrchTask, blocked_task.id).status == "blocked"
+
+        GenServer.stop(boot_pid)
+        GenServer.stop(sched_pid)
+      end)
     end
   end
 end

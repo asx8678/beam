@@ -66,24 +66,52 @@ defmodule Beam.Git.Publisher do
   Precedence:
   1. `opts[:adapter]`
   2. `Application.get_env(:beam, Beam.Git.Publisher)[:adapter]`
-  3. `Application.get_env(:beam, :git_publisher, Beam.Git.FakeProvider)`
+  3. `Application.get_env(:beam, :git_publisher, Beam.UnconfiguredProvider)`
   """
   @spec adapter(keyword()) :: module()
   def adapter(opts \\ []) when is_list(opts) do
     Keyword.get(opts, :adapter) ||
       Application.get_env(:beam, __MODULE__, [])[:adapter] ||
-      Application.get_env(:beam, :git_publisher, Beam.Git.FakeProvider)
+      Application.get_env(:beam, :git_publisher, Beam.UnconfiguredProvider)
   end
 
   @doc """
-  Computes the deterministic 64-char hex publish idempotency key:
-  `sha256("publish:\#{run_id}:\#{candidate_commit_sha}:\#{target_repo}:\#{base_branch}:\#{delivery_mode}")`.
+  Computes the deterministic 64-char hex publish idempotency key.
+
+  When optional `head_branch` is provided (non-empty binary), includes it in
+  the digest payload so retrying a failed publish on a different target branch
+  never collides with a prior branch attempt:
+  - 4/5-arity: `sha256("publish:\#{run_id}:\#{candidate_commit_sha}:\#{target_repo}:\#{base_branch}:\#{delivery_mode}")`
+  - 6-arity with `head_branch`: `sha256("publish:\#{run_id}:\#{candidate_commit_sha}:\#{target_repo}:\#{base_branch}:\#{head_branch}:\#{delivery_mode}")`
   """
-  @spec idempotency_key(String.t(), String.t(), String.t(), String.t(), String.t()) :: String.t()
-  def idempotency_key(run_id, candidate_commit_sha, target_repo, base_branch, delivery_mode \\ "draft_pr")
+  @spec idempotency_key(
+          String.t(),
+          String.t(),
+          String.t(),
+          String.t(),
+          String.t(),
+          String.t() | nil
+        ) :: String.t()
+  def idempotency_key(
+        run_id,
+        candidate_commit_sha,
+        target_repo,
+        base_branch,
+        delivery_mode \\ "draft_pr",
+        head_branch \\ nil
+      )
       when is_binary(run_id) and is_binary(candidate_commit_sha) and is_binary(target_repo) and
-             is_binary(base_branch) and is_binary(delivery_mode) do
-    payload = "publish:#{run_id}:#{candidate_commit_sha}:#{target_repo}:#{base_branch}:#{delivery_mode}"
+             is_binary(base_branch) and is_binary(delivery_mode) and
+             (is_nil(head_branch) or is_binary(head_branch)) do
+    payload =
+      case head_branch do
+        branch when is_binary(branch) and branch != "" ->
+          "publish:#{run_id}:#{candidate_commit_sha}:#{target_repo}:#{base_branch}:#{branch}:#{delivery_mode}"
+
+        _ ->
+          "publish:#{run_id}:#{candidate_commit_sha}:#{target_repo}:#{base_branch}:#{delivery_mode}"
+      end
+
     :crypto.hash(:sha256, payload) |> Base.encode16(case: :lower)
   end
 

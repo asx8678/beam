@@ -1,0 +1,181 @@
+<%!-- Read-Only Details Grid: Changed Files, Delivery Records, Attempts, Approvals --%>
+<div class="grid gap-6 lg:grid-cols-2">
+  <section id="history-changed-files-section">
+    <.card>
+      <:header>
+        <h2 class="text-sm font-semibold text-slate-950">Changed Files</h2>
+      </:header>
+      <%= if @changed_files == [] do %>
+        <p class="text-xs text-slate-600">No changed files recorded for this run.</p>
+      <% else %>
+        <ul class="divide-y divide-slate-200 font-mono text-xs">
+          <li :for={f <- @changed_files} class="flex items-center gap-3 py-1.5">
+            <span class="w-16 shrink-0 font-semibold text-slate-600">{f.status}</span>
+            <span class="break-all text-slate-900">{f.path}</span>
+          </li>
+        </ul>
+      <% end %>
+    </.card>
+  </section>
+
+  <section id="history-delivery-records-section">
+    <.card>
+      <:header>
+        <h2 class="text-sm font-semibold text-slate-950">Delivery Records</h2>
+      </:header>
+      <%= if @delivery_records == [] do %>
+        <p class="text-xs text-slate-600">
+          No local branch deliveries or Draft PRs recorded.
+        </p>
+      <% else %>
+        <ul class="space-y-2 text-xs">
+          <li
+            :for={{rec, idx} <- Enum.with_index(@delivery_records)}
+            class="rounded-md border border-slate-200 bg-slate-50 p-2.5"
+          >
+            <div class="flex items-center justify-between gap-2">
+              <span class="font-mono font-semibold text-slate-900">
+                {rec.kind}
+                <span :if={rec.pr_number}> · PR #{rec.pr_number}</span>
+              </span>
+              <.status_badge tone={if(rec.status == "succeeded", do: :ok, else: :warn)}>
+                {rec.status}
+              </.status_badge>
+            </div>
+            <div :if={rec.ref} class="mt-1 break-all font-mono text-[11px] text-slate-700">
+              {rec.ref}
+            </div>
+            <div class="mt-1 flex flex-wrap items-center gap-1.5 font-mono text-[11px] text-slate-600">
+              <span>Commit:</span>
+              <.sha_badge id={"history-delivery-sha-#{idx}"} sha={rec.commit_sha} />
+              <span>· {format_utc(rec.timestamp)}</span>
+            </div>
+          </li>
+        </ul>
+      <% end %>
+    </.card>
+  </section>
+</div>
+
+<%!-- Attempts Table --%>
+<section id="history-attempts-section">
+  <.card>
+    <:header>
+      <div class="flex items-center justify-between gap-2">
+        <h2 class="text-sm font-semibold text-slate-950">Task Attempts</h2>
+        <.status_badge tone={:neutral}>{length(@attempts)} attempt(s)</.status_badge>
+      </div>
+    </:header>
+
+    <%= if @attempts == [] do %>
+      <p class="text-xs text-slate-600">No attempts recorded.</p>
+    <% else %>
+      <div class="overflow-x-auto">
+        <table class="min-w-full divide-y divide-slate-200 text-left text-xs">
+          <thead class="bg-slate-50 text-[11px] font-semibold uppercase tracking-wider text-slate-600">
+            <tr>
+              <th scope="col" class="px-3 py-2">Task &amp; Attempt</th>
+              <th scope="col" class="px-3 py-2">Model / Effort</th>
+              <th scope="col" class="px-3 py-2">Process Status</th>
+              <th scope="col" class="px-3 py-2">Outcome Status</th>
+              <th scope="col" class="px-3 py-2">Timestamps</th>
+            </tr>
+          </thead>
+          <tbody class="divide-y divide-slate-200 bg-white">
+            <%= for att <- @attempts do %>
+              <% task = Map.get(@tasks_by_id, att.task_id) %>
+              <tr>
+                <td class="px-3 py-2">
+                  <div class="font-mono font-medium text-slate-900">
+                    {(task && task.logical_key) || short_id(att.task_id)} #{att.attempt_number}
+                  </div>
+                  <div class="text-[11px] text-slate-600">{task && task.kind}</div>
+                </td>
+                <td class="px-3 py-2 font-mono text-[11px] text-slate-700">
+                  {att.model_id || "deterministic"} · {att.verified_effort ||
+                    att.requested_effort || "default"}
+                </td>
+                <td class="px-3 py-2 font-mono text-[11px] text-slate-700">
+                  {att.process_status}
+                </td>
+                <td class="px-3 py-2 font-mono text-[11px] text-slate-700">
+                  {att.outcome_status}
+                  <span :if={att.reconciliation_status != "none"} class="text-amber-800">
+                    ({att.reconciliation_status})
+                  </span>
+                </td>
+                <td class="px-3 py-2 font-mono text-[11px] text-slate-600">
+                  {format_utc(att.started_at)} &rarr; {format_utc(att.finished_at)}
+                </td>
+              </tr>
+            <% end %>
+          </tbody>
+        </table>
+      </div>
+    <% end %>
+  </.card>
+</section>
+
+<%!-- Historical Approvals Audit --%>
+<section id="history-approvals-section">
+  <.card>
+    <:header>
+      <div class="flex items-center justify-between gap-2">
+        <h2 class="text-sm font-semibold text-slate-950">
+          Approvals &amp; Blocked Decisions
+        </h2>
+        <.status_badge tone={:neutral}>{length(@pending_decisions)} record(s)</.status_badge>
+      </div>
+    </:header>
+
+    <%= if @pending_decisions == [] do %>
+      <p class="text-xs text-slate-600">
+        No approval requests or policy blocks recorded for this run.
+      </p>
+    <% else %>
+      <div class="overflow-x-auto">
+        <table class="min-w-full divide-y divide-slate-200 text-left text-xs">
+          <thead class="bg-slate-50 text-[11px] font-semibold uppercase tracking-wider text-slate-600">
+            <tr>
+              <th scope="col" class="px-3 py-2">Kind &amp; Status</th>
+              <th scope="col" class="px-3 py-2">Exact Operation</th>
+              <th scope="col" class="px-3 py-2">Decided By / At</th>
+              <th scope="col" class="px-3 py-2">Fixture SHA-256</th>
+            </tr>
+          </thead>
+          <tbody class="divide-y divide-slate-200 bg-white">
+            <%= for d <- @pending_decisions do %>
+              <% ea = Map.get(@external_actions_by_decision_id, d.id) %>
+              <tr>
+                <td class="px-3 py-2">
+                  <div class="font-mono font-medium text-slate-900">{d.decision_kind}</div>
+                  <div class="mt-0.5">
+                    <.status_badge tone={decision_tone(d.status)}>{d.status}</.status_badge>
+                  </div>
+                </td>
+                <td class="max-w-md break-words px-3 py-2 text-slate-700">
+                  {d.exact_operation}
+                </td>
+                <td class="whitespace-nowrap px-3 py-2 text-[11px] text-slate-600">
+                  <div>{d.decided_by || "system"}</div>
+                  <div class="font-mono">{format_utc(d.decided_at || d.updated_at)}</div>
+                </td>
+                <td class="max-w-xs break-all px-3 py-2 font-mono text-[11px] text-slate-700">
+                  <%= if ea && ea.payload_digest do %>
+                    <.sha_badge
+                      id={"history-approval-fixture-sha-#{d.id}"}
+                      sha={ea.payload_digest}
+                      show_full={true}
+                    />
+                  <% else %>
+                    <span class="text-slate-600">—</span>
+                  <% end %>
+                </td>
+              </tr>
+            <% end %>
+          </tbody>
+        </table>
+      </div>
+    <% end %>
+  </.card>
+</section>

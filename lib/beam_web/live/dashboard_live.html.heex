@@ -1,0 +1,241 @@
+<div id="monitor" class="monitor">
+  <.page_header>
+    {@page_title}
+    <:actions>
+      <form :if={@recent != []} phx-change="select_run" id="monitor-workflow">
+        <select class="beam-field" name="run" aria-label="Choose run">
+          <option value="" selected={is_nil(@requested)}>Active or latest run</option>
+          <option :for={item <- @recent} value={item.id} selected={item.id == @requested}>
+            {String.slice(item.goal, 0, 50)} · {UI.short_id(item.id)}
+          </option>
+        </select>
+      </form>
+      <.link navigate={~p"/history"} class="btn btn-secondary"><.icon name={:history} />All runs</.link>
+    </:actions>
+  </.page_header>
+  <div :if={@pending_approvals_count > 0} class="monitor-alert">
+    <.link navigate={~p"/permissions"}>{@pending_approvals_count} pending {if @pending_approvals_count ==
+                                                                                1,
+                                                                              do: "approval",
+                                                                              else: "approvals"} · Review decisions →</.link>
+  </div>
+  <%= if @run do %>
+    <section class="monitor-summary">
+      <div class="monitor-row">
+        <div class="min-w-0">
+          <div class="monitor-meta">
+            Run {UI.short_id(@run.id)}
+            <.status_badge status={@run.status} label={label(@run.status)} />
+          </div>
+          <h2>{@run.goal}</h2>
+        </div>
+        <.link class="monitor-link" navigate={~p"/runs/#{@run.id}"}>Open run
+        <.icon name={:arrow} /></.link>
+      </div>
+      <dl class="monitor-stats">
+        <div>
+          <dt>Active agents</dt>
+          <dd>
+            {length(@active)}
+            <small :if={@data.agents != []}>of {length(@data.agents)} started</small>
+          </dd>
+        </div>
+        <div>
+          <dt>Tasks completed</dt>
+          <dd>
+            {@done} <small :if={@data.tasks != []}>of {length(@data.tasks)}</small>
+            <progress
+              :if={@data.tasks != []}
+              aria-label="Tasks completed"
+              max={length(@data.tasks)}
+              value={@done}
+            ></progress>
+          </dd>
+        </div>
+        <div>
+          <dt>Reported credits</dt><dd>{credits(@data.budget.credits_reported_total_micros)}</dd>
+        </div>
+        <div>
+          <dt>Outstanding estimate</dt><dd>
+            {credits(@data.budget.credits_estimated_outstanding_micros)}
+          </dd>
+        </div>
+      </dl>
+      <p :if={@data.budget.metering_delayed} class="monitor-alert">
+        Metering is delayed. Reported credits may change.
+      </p>
+    </section>
+    <section :if={@live_action == :usage} class="monitor-panel">
+      <div class="monitor-row">
+        <h2>Projected usage</h2><strong>{credits(@data.budget.credits_projected_total_micros)} / {credits(
+          @data.budget.credit_limit_micros
+        )}</strong>
+      </div>
+      <progress
+        :if={@data.budget.credit_limit_micros > 0}
+        aria-label="Projected credit usage"
+        max={@data.budget.credit_limit_micros}
+        value={@data.budget.credits_projected_total_micros}
+      ></progress>
+      <p>
+        Dispatch stops at {credits(@data.budget.effective_credit_stop_cap_micros)} · Opus turns: {@data.budget.opus_turns_spent} spent, {@data.budget.opus_turns_reserved} reserved
+      </p>
+      <div class="monitor-row">
+        <h2>Reported by model</h2>
+      </div>
+      <p :if={@data.models == []} class="monitor-empty">No model usage reported yet.</p>
+      <div :for={{model_id, amount} <- @data.models} class="monitor-row">
+        <span>{model(model_id)}</span>
+        <progress
+          :if={@data.budget.credits_reported_total_micros > 0}
+          aria-label={"Reported credit share for #{model(model_id)}"}
+          max={@data.budget.credits_reported_total_micros}
+          value={amount}
+        ></progress>
+        <strong>{credits(amount)}</strong>
+      </div>
+      <p :if={@data.unattributed > 0} class="monitor-alert">
+        {credits(@data.unattributed)} of this total cannot be attributed to an individual session.
+      </p>
+    </section>
+    <div class={[@live_action == :overview && "monitor-split"]}>
+      <section :if={@live_action != :activity} class="monitor-panel">
+        <div class="monitor-row">
+          <h2><.icon name={:agents} />Agent sessions</h2>
+          <.link
+            :if={@live_action != :agents}
+            class="monitor-link"
+            navigate={~p"/agents?run=#{@run.id}"}
+          >All agents <.icon name={:arrow} /></.link>
+          <nav :if={@live_action == :agents} aria-label="Filter agents" class="segment">
+            <.link
+              :for={
+                {key, name} <- [{"all", "All"}, {"active", "Active"}, {"finished", "Finished"}]
+              }
+              patch={~p"/agents?run=#{@run.id}&status=#{key}"}
+              aria-current={(@filter || "all") == key && "page"}
+            >
+              {name}
+            </.link>
+          </nav>
+        </div>
+        <%= if @live_action == :agents && @inspector do %>
+          <article id="session-inspector">
+            <div class="monitor-row">
+              <h2>{label(@inspector.role)} · {label(@inspector.status)}</h2><.link patch={
+                ~p"/agents?run=#{@run.id}&status=#{@filter || "all"}"
+              }>Close details</.link>
+            </div>
+            <dl
+              :for={
+                {key, value} <- [
+                  {"Beam session", @inspector.launch_id || @inspector.id},
+                  {"Provider session", @inspector.provider_id},
+                  {"Runtime", @inspector.adapter},
+                  {"Verified model", model(@inspector.model_id)},
+                  {"Requested effort", @inspector.requested_effort},
+                  {"Verified effort", @inspector.verified_effort},
+                  {"Reported", credits(@inspector.reported)},
+                  {"Outstanding", credits(@inspector.outstanding)},
+                  {"Started", UI.format_utc(@inspector.started_at)},
+                  {"Finished", @inspector.finished_at && UI.format_utc(@inspector.finished_at)}
+                ]
+              }
+              class="monitor-row"
+            >
+              <dt>{key}</dt><dd>{value || "—"}</dd>
+            </dl>
+            <.link
+              :if={@inspector.task_id}
+              navigate={~p"/runs/#{@run.id}?task=#{@inspector.task_id}"}
+              class="monitor-row monitor-link"
+            >Inspect task, attempts and evidence →</.link>
+            <div :for={item <- @inspector.timeline} class="monitor-row">
+              <span>{item["label"]}</span><time>{UI.format_utc(item["at"])}</time>
+            </div>
+          </article>
+        <% end %>
+        <p :if={@visible == []} class="monitor-empty">
+          {if @data.agents == [],
+            do: "No agent sessions recorded for this run.",
+            else: "No sessions match this filter."}
+        </p>
+        <.link
+          :for={s <- @visible}
+          id={"session-#{s.id}"}
+          navigate={if @live_action != :agents, do: ~p"/agents?run=#{s.run_id}&session=#{s.id}"}
+          patch={
+            if @live_action == :agents,
+              do: ~p"/agents?run=#{s.run_id}&session=#{s.id}&status=#{@filter || "all"}"
+          }
+          class="monitor-agent"
+        >
+          <div>
+            <strong><i :if={!s.finished_at} class="signal"></i> {label(s.role)}</strong><small>{model(
+              s.model_id
+            )} · {label(s.status)}</small>
+          </div>
+          <div>
+            <span>{s.activity}</span><small>{if s.task, do: s.task.objective, else: @run.goal}</small>
+          </div>
+          <div>{status(s)}<small>r{s.plan_revision} · {String.slice(s.id, -6, 6)}</small></div>
+        </.link>
+      </section>
+      <section :if={@live_action in [:overview, :activity]} class="monitor-panel">
+        <div class="monitor-row">
+          <h2><.icon name={:activity} />Recent activity</h2><.link
+            :if={@live_action == :overview}
+            class="monitor-link"
+            navigate={~p"/activity?run=#{@run.id}"}
+          >View activity →</.link>
+        </div>
+        <p :if={@data.activity == []} class="monitor-empty">No activity recorded yet.</p>
+        <.link
+          :for={
+            event <- Enum.take(@data.activity, if(@live_action == :overview, do: 6, else: 100))
+          }
+          class="monitor-row event-line"
+          navigate={
+            if event.session,
+              do: ~p"/agents?run=#{@run.id}&session=#{event.session}",
+              else: ~p"/runs/#{@run.id}"
+          }
+        >
+          <div>{label(event.label)}<small>{label(event.source)}</small></div><time title={
+            UI.format_utc(event.at)
+          }>{Calendar.strftime(event.at, "%H:%M:%S")}</time>
+        </.link>
+      </section>
+    </div>
+    <section :if={@live_action == :overview} class="monitor-panel">
+      <div class="monitor-row">
+        <h2><.icon name={:list} />Run tasks</h2><.link
+          class="monitor-link"
+          navigate={~p"/runs/#{@run.id}?view=graph"}
+        >Dependency graph →</.link>
+      </div>
+      <p :if={@data.tasks == []} class="monitor-empty">No tasks planned yet.</p>
+      <.link
+        :for={task <- @data.tasks}
+        navigate={~p"/runs/#{@run.id}?task=#{task.id}"}
+        class="monitor-row"
+      ><strong>{task.key}</strong><.status_badge status={task.status} label={label(task.status)} /></.link>
+    </section>
+  <% else %>
+    <section id="monitor-empty" class="monitor-welcome">
+      <.icon name={@live_action} />
+      <h2>{if @requested, do: "Workflow not found", else: "No runs to monitor"}</h2>
+      <p>
+        {if @requested,
+          do: "Select another run or open History.",
+          else: "Connect a project and start a run to see agents, activity and credit usage here."}
+      </p>
+      <div class="flex flex-wrap justify-center gap-5">
+        <.link navigate={~p"/setup"}>Manage projects</.link><.link
+          class="btn btn-primary"
+          navigate={~p"/runs/new"}
+        >New run →</.link>
+      </div>
+    </section>
+  <% end %>
+</div>

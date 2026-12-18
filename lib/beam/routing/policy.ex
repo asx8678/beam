@@ -120,12 +120,24 @@ defmodule Beam.Routing.Policy do
   reservation invariant.
   """
   @spec can_spend_non_final_opus?(risk_category(), integer(), boolean()) :: boolean()
-  def can_spend_non_final_opus?(risk_category, remaining_opus_turns, final_review_satisfied? \\ false)
+  def can_spend_non_final_opus?(
+        risk_category,
+        remaining_opus_turns,
+        final_review_satisfied? \\ false
+      )
       when is_integer(remaining_opus_turns) do
     case normalize_risk(risk_category) do
-      "routine" -> false
-      "complex" -> remaining_opus_turns >= 1
-      "critical" -> if(final_review_satisfied?, do: remaining_opus_turns >= 1, else: remaining_opus_turns >= 2)
+      "routine" ->
+        false
+
+      "complex" ->
+        remaining_opus_turns >= 1
+
+      "critical" ->
+        if(final_review_satisfied?,
+          do: remaining_opus_turns >= 1,
+          else: remaining_opus_turns >= 2
+        )
     end
   end
 
@@ -169,10 +181,20 @@ defmodule Beam.Routing.Policy do
          |> Map.merge(%{purpose: nil, reason: "Standard Haiku 5.5 handles #{p}"})}
 
       :final_review ->
-        select_final_review_planner(risk, remaining, hard_choice? or unresolved_deps? or conflicting?)
+        select_final_review_planner(
+          risk,
+          remaining,
+          hard_choice? or unresolved_deps? or conflicting?
+        )
 
       :strategic_escalation ->
-        select_opus_strategy_or_block(risk, remaining, final_satisfied?, "strategy", "Explicit strategic escalation requested")
+        select_opus_strategy_or_block(
+          risk,
+          remaining,
+          final_satisfied?,
+          "strategy",
+          "Explicit strategic escalation requested"
+        )
 
       p when p in [:planning, :discovery_expansion, :amendment, :reconcile_conflict] ->
         opus_trigger? =
@@ -423,10 +445,15 @@ defmodule Beam.Routing.Policy do
       "active_model" => Map.get(map, :active_model) || Map.get(map, "active_model"),
       "requested_effort" => Map.get(map, :requested_effort) || Map.get(map, "requested_effort"),
       "active_effort" => Map.get(map, :active_effort) || Map.get(map, "active_effort"),
-      "available_models" => Map.get(map, :available_models) || Map.get(map, "available_models") || [],
-      "available_efforts" => Map.get(map, :available_efforts) || Map.get(map, "available_efforts") || [],
-      "protocol_version" => to_string(Map.get(map, :protocol_version) || Map.get(map, "protocol_version") || :unknown),
-      "message" => Map.get(map, :message) || Map.get(map, "message") || "ACP model/effort capability mismatch"
+      "available_models" =>
+        Map.get(map, :available_models) || Map.get(map, "available_models") || [],
+      "available_efforts" =>
+        Map.get(map, :available_efforts) || Map.get(map, "available_efforts") || [],
+      "protocol_version" =>
+        to_string(Map.get(map, :protocol_version) || Map.get(map, "protocol_version") || :unknown),
+      "message" =>
+        Map.get(map, :message) || Map.get(map, "message") ||
+          "ACP model/effort capability mismatch"
     }
   end
 

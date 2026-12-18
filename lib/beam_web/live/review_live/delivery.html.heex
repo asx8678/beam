@@ -1,0 +1,173 @@
+<%!-- Delivery Actions: Local Branch & Separately Authorized Draft PR --%>
+<section id="delivery-actions-section">
+  <.card>
+    <:header>
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h2 class="text-sm font-semibold text-slate-950">Delivery</h2>
+          <p class="text-xs text-slate-600">
+            Create a local branch or separately authorize a draft pull request.
+          </p>
+        </div>
+        <div
+          :if={@composite_binding_digest}
+          class="flex items-center gap-1.5 text-xs text-slate-600"
+        >
+          <span>Composite digest:</span>
+          <.sha_badge id="review-composite-digest" sha={@composite_binding_digest} />
+        </div>
+      </div>
+    </:header>
+
+    <div class="space-y-4">
+      <%= if @run.read_only_mode do %>
+        <p id="read-only-delivery-note" class="text-xs text-slate-600">
+          Draft PR creation fields are hidden because this run is a read-only PR review. No local or remote branch mutations are permitted.
+        </p>
+
+        <div class="space-y-2.5 border-t border-slate-200 pt-3">
+          <div class="flex flex-wrap items-center gap-3">
+            <.button
+              id="deliver-local-branch-btn"
+              variant={:secondary}
+              disabled={true}
+            >
+              Deliver Local Branch
+            </.button>
+
+            <.button
+              id="open-publish-modal-btn"
+              disabled={true}
+            >
+              Publish Draft PR
+            </.button>
+          </div>
+        </div>
+      <% else %>
+        <form
+          id="publish-draft-pr-form"
+          phx-change="update_publish_form"
+          phx-submit="submit_delivery_action"
+          class="space-y-4"
+        >
+          <input
+            type="hidden"
+            name="candidate_commit_sha"
+            value={@run.candidate_commit_sha || ""}
+          />
+          <input
+            type="hidden"
+            name="request_id"
+            value={@local_branch_request_id}
+          />
+
+          <div class="grid gap-3 sm:grid-cols-3">
+            <div>
+              <label
+                for="publish-target-branch"
+                class="block text-xs font-medium text-slate-700"
+              >
+                Target draft branch
+              </label>
+              <input
+                id="publish-target-branch"
+                type="text"
+                name="target_branch"
+                value={@target_branch}
+                phx-debounce="250"
+                class="beam-field beam-field-mono mt-1"
+              />
+            </div>
+            <div>
+              <label
+                for="publish-base-branch"
+                class="block text-xs font-medium text-slate-700"
+              >
+                Base branch
+              </label>
+              <input
+                id="publish-base-branch"
+                type="text"
+                name="base_branch"
+                value={@base_branch}
+                phx-debounce="250"
+                class="beam-field beam-field-mono mt-1"
+              />
+            </div>
+            <div>
+              <label for="publish-pr-title" class="block text-xs font-medium text-slate-700">
+                Draft PR title
+              </label>
+              <input
+                id="publish-pr-title"
+                type="text"
+                name="pr_title"
+                value={@pr_title}
+                phx-debounce="250"
+                class="beam-field mt-1 text-xs"
+              />
+            </div>
+          </div>
+
+          <p class="text-xs text-slate-600">
+            Local branch delivery target:
+            <code
+              id="local-branch-target-preview"
+              class="break-all font-mono font-medium text-slate-900"
+            >
+              {@local_branch_preview}
+            </code>
+          </p>
+
+          <div class="space-y-2.5 border-t border-slate-200 pt-3">
+            <div class="flex flex-wrap items-center gap-3">
+              <.button
+                id="deliver-local-branch-btn"
+                type="submit"
+                name="delivery_action"
+                value="deliver_local_branch"
+                variant={:secondary}
+                disabled={not @gates.can_deliver_local_branch?}
+                phx-disable-with="Delivering..."
+              >
+                Deliver Local Branch
+              </.button>
+
+              <.button
+                id="open-publish-modal-btn"
+                type="submit"
+                name="delivery_action"
+                value="open_publish_modal"
+                disabled={not @gates.can_publish_draft_pr?}
+                phx-disable-with="Opening..."
+              >
+                Publish Draft PR
+              </.button>
+            </div>
+          </div>
+        </form>
+      <% end %>
+
+      <div
+        :if={@gate_blocker_groups.local != [] or @gate_blocker_groups.remote_only != []}
+        id="delivery-gate-blockers"
+        class="space-y-1 text-xs text-slate-600"
+      >
+        <div :if={@gate_blocker_groups.local != []}>
+          <span class="font-semibold text-slate-800">Local Branch &amp; Draft PR blocked:</span>
+          <span>{Enum.join(@gate_blocker_groups.local, "; ")}</span>
+        </div>
+        <div :if={@gate_blocker_groups.remote_only != []}>
+          <span class="font-semibold text-slate-800">
+            <%= if @gate_blocker_groups.local == [] do %>
+              Local Branch ready · Draft PR blocked:
+            <% else %>
+              Draft PR additionally blocked:
+            <% end %>
+          </span>
+          <span>{Enum.join(@gate_blocker_groups.remote_only, "; ")}</span>
+        </div>
+      </div>
+    </div>
+  </.card>
+</section>

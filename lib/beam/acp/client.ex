@@ -248,6 +248,7 @@ defmodule Beam.ACP.Client.PromptResult do
   defstruct [
     :turn_id,
     :session_id,
+    :acp_session_id,
     :structured,
     :usage,
     :active_config,
@@ -281,6 +282,7 @@ defmodule Beam.ACP.Client do
   `session/prompt` is sent.
   """
 
+  alias Beam.ACP.Tracker
   alias Beam.ACP.Client.{
     ActiveConfig,
     Capabilities,
@@ -325,7 +327,7 @@ defmodule Beam.ACP.Client do
   @spec start_session(SessionSpec.t(), keyword()) ::
           {:ok, pid(), Capabilities.t()} | {:error, term()}
   def start_session(%SessionSpec{} = spec, opts \\ []) do
-    adapter(opts).start_session(spec, opts)
+    Tracker.launch(spec, adapter(opts), opts)
   end
 
   @spec probe_capabilities(pid(), pos_integer(), keyword()) ::
@@ -338,22 +340,39 @@ defmodule Beam.ACP.Client do
           {:ok, ActiveConfig.t()} | {:error, {:config_mismatch, Mismatch.t()} | term()}
   def configure_session(pid, %ConfigTarget{} = target, timeout_ms \\ 10_000, opts \\ [])
       when is_pid(pid) do
-    adapter(opts).configure_session(pid, target, timeout_ms)
+    Tracker.update(pid, "configuring", "Verifying model and effort", %{requested_effort: target.effort})
+    result = adapter(opts).configure_session(pid, target, timeout_ms)
+    case result do
+      {:ok, cfg} -> Tracker.update(pid, "ready", "Model verified", %{model_id: cfg.model, verified_effort: cfg.effort})
+      {:error, _} -> Tracker.update(pid, "blocked", "Configuration not verified")
+    end
+    result
   end
 
   @spec send_prompt(pid(), PromptRequest.t(), keyword()) ::
           {:ok, PromptResult.t()} | {:error, term()}
   def send_prompt(pid, %PromptRequest{} = request, opts \\ []) when is_pid(pid) do
-    adapter(opts).send_prompt(pid, request, opts)
+    Tracker.update(pid, "running", "Working on assignment")
+    id = Tracker.id(pid)
+    case adapter(opts).send_prompt(pid, Tracker.observe(pid, request), opts) do
+      {:ok, %PromptResult{} = result} ->
+        Tracker.update(pid, "returned", "Response received")
+        {:ok, %{result | acp_session_id: id}}
+      {:error, reason} = error ->
+        Tracker.failed(pid, reason)
+        error
+    end
   end
 
   @spec cancel_turn(pid(), String.t(), keyword()) :: :ok | {:error, term()}
   def cancel_turn(pid, turn_id, opts \\ []) when is_pid(pid) and is_binary(turn_id) do
+    Tracker.update(pid, "cancelling", "Cancellation requested")
     adapter(opts).cancel_turn(pid, turn_id, opts)
   end
 
   @spec stop_session(pid(), term(), keyword()) :: :ok
   def stop_session(pid, reason \\ :normal, opts \\ []) when is_pid(pid) do
+    Tracker.stop(pid, reason)
     adapter(opts).stop_session(pid, reason)
   end
 end

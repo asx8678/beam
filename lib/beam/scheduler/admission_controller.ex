@@ -284,7 +284,9 @@ defmodule Beam.Scheduler.AdmissionController do
 
       if count >= state.ramp_step_completions do
         new_cap = min(state.hard_max_workers, state.provider_rate_limit_cap + 1)
-        new_backoff = if new_cap >= state.hard_max_workers, do: 0, else: state.throttle_backoff_count
+
+        new_backoff =
+          if new_cap >= state.hard_max_workers, do: 0, else: state.throttle_backoff_count
 
         %{
           state

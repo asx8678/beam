@@ -110,7 +110,7 @@ defmodule Beam.DbSchemaAndMigrationsTest do
 
   describe "migrations, tables, foreign keys, and pre-seeded locks" do
     @tag :wal_db
-    test "all 11 migrations create all 16 tables, 3 pre-seeded locks, and pass PRAGMA foreign_key_check" do
+    test "all migrations create the expected tables, 3 pre-seeded locks, and pass PRAGMA foreign_key_check" do
       with_wal_db(fn _repo_pid ->
         %{rows: table_rows} =
           Repo.query!(
@@ -128,6 +128,7 @@ defmodule Beam.DbSchemaAndMigrationsTest do
 
         expected_tables =
           Enum.sort([
+            "acp_sessions",
             "artifact_records",
             "budget_reservations",
             "command_receipts",
@@ -175,7 +176,13 @@ defmodule Beam.DbSchemaAndMigrationsTest do
       rev = insert_plan_revision!(run)
 
       # Investigate with empty write_paths and requires_worktree = false succeeds
-      inv_task = insert_task!(run, rev, %{kind: "investigate", write_paths_json: "[]", requires_worktree: false})
+      inv_task =
+        insert_task!(run, rev, %{
+          kind: "investigate",
+          write_paths_json: "[]",
+          requires_worktree: false
+        })
+
       assert inv_task.requires_worktree == false
       assert inv_task.write_paths_json == "[]"
 
@@ -256,7 +263,15 @@ defmodule Beam.DbSchemaAndMigrationsTest do
             policy_version_snapshot, inserted_at, updated_at
           ) VALUES (?1, ?2, 'pr_review', 'Review PR', 0, ?3, ?4, ?5, 'running', 1000, ?6, 1, ?7, ?7)
           """,
-          [Validations.uuid7(), project.id, @base_sha, @head_sha, @env_digest, deadline_iso, now_iso]
+          [
+            Validations.uuid7(),
+            project.id,
+            @base_sha,
+            @head_sha,
+            @env_digest,
+            deadline_iso,
+            now_iso
+          ]
         )
       end
 
@@ -334,7 +349,13 @@ defmodule Beam.DbSchemaAndMigrationsTest do
       project = insert_project!()
       run = insert_run!(project)
 
-      event = Events.append_event!(run.id, %{event_type: "run_started", actor: "system", payload: %{ok: true}})
+      event =
+        Events.append_event!(run.id, %{
+          event_type: "run_started",
+          actor: "system",
+          payload: %{ok: true}
+        })
+
       assert event.seq == 1
 
       assert_raise Exqlite.Error, ~r/run_events is append-only/i, fn ->
@@ -556,9 +577,28 @@ defmodule Beam.DbSchemaAndMigrationsTest do
 
       {:ok, events} =
         Repo.immediate_transaction(fn ->
-          e1 = Events.append_event!(run.id, %{event_type: "run_started", actor: "system", payload: %{token: "super-secret-value"}})
-          e2 = Events.append_event!(run.id, %{event_type: "task_claimed", actor: "scheduler", payload: %{idx: 2}})
-          e3 = Events.append_event!(run.id, %{event_type: "decision_requested", entity_type: "decision", entity_id: "dec-1", actor: "system"})
+          e1 =
+            Events.append_event!(run.id, %{
+              event_type: "run_started",
+              actor: "system",
+              payload: %{token: "super-secret-value"}
+            })
+
+          e2 =
+            Events.append_event!(run.id, %{
+              event_type: "task_claimed",
+              actor: "scheduler",
+              payload: %{idx: 2}
+            })
+
+          e3 =
+            Events.append_event!(run.id, %{
+              event_type: "decision_requested",
+              entity_type: "decision",
+              entity_id: "dec-1",
+              actor: "system"
+            })
+
           [e1, e2, e3]
         end)
 
@@ -584,7 +624,10 @@ defmodule Beam.DbSchemaAndMigrationsTest do
       assert_receive {:run_event, %RunEvent{seq: 3, event_type: "decision_requested"}}
       assert_receive {:run_summary_updated, %{run_id: run_id_1, event_type: "run_started"}}
       assert run_id_1 == run.id
-      assert_receive {:approvals_updated, %{run_id: run_id_2, event_type: "decision_requested", entity_id: "dec-1"}}
+
+      assert_receive {:approvals_updated,
+                      %{run_id: run_id_2, event_type: "decision_requested", entity_id: "dec-1"}}
+
       assert run_id_2 == run.id
     end
 
@@ -627,6 +670,61 @@ defmodule Beam.DbSchemaAndMigrationsTest do
                )
 
       assert Repo.aggregate(CommandReceipt, :count, :id) == 1
+    end
+  end
+
+  describe "Validations.normalize_posix_path/1 path normalization & Git control protection" do
+    test "strips internal '.' segments, rejects '..', and rejects .git/.gitmodules/.gitattributes case-insensitively" do
+      assert {:ok, "lib/checkout/order.ex"} =
+               Validations.normalize_posix_path("lib/./checkout/./order.ex")
+
+      assert {:ok, "lib/foo.ex"} = Validations.normalize_posix_path("./lib//./foo.ex/")
+      assert {:ok, "."} = Validations.normalize_posix_path("././.")
+
+      assert {:error, :parent_traversal_not_allowed} =
+               Validations.normalize_posix_path("lib/../secret.ex")
+
+      assert {:error, :parent_traversal_not_allowed} =
+               Validations.normalize_posix_path("../outside")
+
+      assert {:error, :absolute_path_not_allowed} =
+               Validations.normalize_posix_path("/etc/passwd")
+
+      assert {:error, :git_control_path_not_allowed} =
+               Validations.normalize_posix_path(".git/config")
+
+      assert {:error, :git_control_path_not_allowed} =
+               Validations.normalize_posix_path(".GIT/HEAD")
+
+      assert {:error, :git_control_path_not_allowed} =
+               Validations.normalize_posix_path("sub/.Git/hooks/pre-commit")
+
+      assert {:error, :git_control_path_not_allowed} =
+               Validations.normalize_posix_path(".gitmodules")
+
+      assert {:error, :git_control_path_not_allowed} =
+               Validations.normalize_posix_path("nested/.GitAttributes")
+
+      # TaskWriteReservation changeset rejects unnormalized /./ and .GIT paths too
+      bad_dot_cs =
+        TaskWriteReservation.changeset(%TaskWriteReservation{}, %{
+          run_id: Validations.uuid7(),
+          task_id: Validations.uuid7(),
+          path_norm: "lib/./foo.ex"
+        })
+
+      refute bad_dot_cs.valid?
+      assert errors_on(bad_dot_cs)[:path_norm]
+
+      bad_git_cs =
+        TaskWriteReservation.changeset(%TaskWriteReservation{}, %{
+          run_id: Validations.uuid7(),
+          task_id: Validations.uuid7(),
+          path_norm: "sub/.GIT/config"
+        })
+
+      refute bad_git_cs.valid?
+      assert errors_on(bad_git_cs)[:path_norm]
     end
   end
 end

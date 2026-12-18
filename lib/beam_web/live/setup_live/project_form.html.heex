@@ -1,0 +1,567 @@
+<div
+  id="project-form-panel"
+  phx-hook="ScrollIntoView"
+  data-scroll-trigger={@form_scroll_trigger}
+  class="min-w-0"
+>
+  <.card>
+    <:header>
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h2 class="text-sm font-semibold text-slate-950">
+            <%= if @editing_project do %>
+              Edit Project: {@editing_project.name}
+              <span class="ml-1.5 font-mono text-xs text-slate-600">
+                (policy v{@editing_project.policy_version})
+              </span>
+            <% else %>
+              Add project
+            <% end %>
+          </h2>
+          <p class="text-xs text-slate-600">
+            Use a Git remote or local repository. Never include credentials in a URL or policy.
+          </p>
+        </div>
+        <button
+          :if={@editing_project}
+          type="button"
+          phx-click="new_project"
+          class="rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 transition-[background-color,transform] duration-150 ease-out hover:bg-slate-50 active:scale-[0.97] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900"
+        >
+          Cancel edit
+        </button>
+      </div>
+    </:header>
+
+    <div
+      :if={@editing_project}
+      id="policy-invalidation-notice"
+      role={if @editing_project_pending_approvals_count > 0, do: "alert", else: "status"}
+      class={[
+        "mb-4 rounded-lg border px-3.5 py-2.5 text-xs",
+        @editing_project_pending_approvals_count > 0 &&
+          "border-amber-300 bg-amber-50 text-amber-950",
+        @editing_project_pending_approvals_count == 0 &&
+          "border-slate-200 bg-slate-50 text-slate-700"
+      ]}
+    >
+      <%= if @editing_project_pending_approvals_count > 0 do %>
+        <span class="font-semibold">Pending approval impact:</span>
+        Saving policy changes will bump <code class="font-mono">policy_version</code>
+        to <code class="font-mono font-semibold">v{@editing_project.policy_version + 1}</code>
+        and invalidate
+        <span class="font-mono font-semibold">{@editing_project_pending_approvals_count}</span>
+        pending {if @editing_project_pending_approvals_count == 1,
+          do: "approval",
+          else: "approvals"} bound to older policy versions for this project.
+      <% else %>
+        Saving policy changes will bump <code class="font-mono">policy_version</code>
+        to <code class="font-mono font-semibold">v{@editing_project.policy_version + 1}</code>
+        (<span class="font-mono font-semibold">0</span> pending approvals affected).
+      <% end %>
+    </div>
+
+    <.form
+      for={@form}
+      id="project-form"
+      phx-change="validate_project"
+      phx-submit="save_project"
+      class="space-y-4"
+    >
+      <div class="grid gap-4 sm:grid-cols-2">
+        <div>
+          <label for="project_name" class="block text-xs font-semibold text-slate-800">
+            Project name *
+          </label>
+          <input
+            id="project_name"
+            type="text"
+            name="project[name]"
+            value={@form[:name].value}
+            placeholder="shop-checkout"
+            required
+            data-autofocus
+            phx-debounce="400"
+            aria-invalid={field_invalid?(@form[:name]) && "true"}
+            aria-describedby={field_describedby("project_name", @form[:name])}
+            class="beam-field mt-1"
+          />
+          <.field_errors id="project_name-error" field={@form[:name]} />
+        </div>
+
+        <div>
+          <label for="project_default_branch" class="block text-xs font-semibold text-slate-800">
+            Default branch *
+          </label>
+          <input
+            id="project_default_branch"
+            type="text"
+            name="project[default_branch]"
+            value={@form[:default_branch].value}
+            placeholder="main"
+            required
+            phx-debounce="400"
+            aria-invalid={field_invalid?(@form[:default_branch]) && "true"}
+            aria-describedby={field_describedby("project_default_branch", @form[:default_branch])}
+            class="beam-field beam-field-mono mt-1"
+          />
+          <.field_errors id="project_default_branch-error" field={@form[:default_branch]} />
+        </div>
+      </div>
+
+      <div>
+        <label for="project_repo_url" class="block text-xs font-semibold text-slate-800">
+          Repository URL or local path *
+        </label>
+        <input
+          id="project_repo_url"
+          type="text"
+          name="project[repo_url]"
+          value={@form[:repo_url].value}
+          placeholder="https://github.com/org/repo.git or /path/to/origin.git"
+          required
+          phx-debounce="400"
+          aria-invalid={field_invalid?(@form[:repo_url]) && "true"}
+          aria-describedby={field_describedby("project_repo_url", @form[:repo_url])}
+          class="beam-field beam-field-mono mt-1"
+        />
+        <.field_errors id="project_repo_url-error" field={@form[:repo_url]} />
+      </div>
+
+      <details
+        id="project-execution"
+        class="disclosure"
+        phx-mounted={JS.ignore_attributes("open")}
+      >
+        <summary>
+          <.icon name={:branch} />Execution and delivery
+          <small
+            :if={
+              Enum.any?(
+                [
+                  :effort_fallback_policy,
+                  :pr_automation_reaches_prod,
+                  :safe_publish_branch_prefix,
+                  :allowed_companion_repos_json,
+                  :production_branch_patterns_json
+                ],
+                &field_invalid?(@form[&1])
+              )
+            }
+            role="alert"
+          >Check fields</small>
+          <.icon name={:down} />
+        </summary>
+        <div class="grid gap-4 sm:grid-cols-3">
+          <div>
+            <label
+              for="project_effort_fallback_policy"
+              class="block text-xs font-semibold text-slate-800"
+            >
+              Effort Fallback Policy
+            </label>
+            <select
+              id="project_effort_fallback_policy"
+              name="project[effort_fallback_policy]"
+              aria-invalid={field_invalid?(@form[:effort_fallback_policy]) && "true"}
+              aria-describedby={
+                field_describedby(
+                  "project_effort_fallback_policy",
+                  @form[:effort_fallback_policy]
+                )
+              }
+              class="beam-field mt-1"
+            >
+              <option
+                value="block_and_ask"
+                selected={@form[:effort_fallback_policy].value == "block_and_ask"}
+              >
+                block_and_ask (default)
+              </option>
+              <option
+                value="downgrade_to_haiku_standard"
+                selected={@form[:effort_fallback_policy].value == "downgrade_to_haiku_standard"}
+              >
+                downgrade_to_haiku_standard
+              </option>
+            </select>
+            <.field_errors
+              id="project_effort_fallback_policy-error"
+              field={@form[:effort_fallback_policy]}
+            />
+          </div>
+
+          <div>
+            <label
+              for="project_pr_automation_reaches_prod"
+              class="block text-xs font-semibold text-slate-800"
+            >
+              PR Automation Reaches Prod
+            </label>
+            <select
+              id="project_pr_automation_reaches_prod"
+              name="project[pr_automation_reaches_prod]"
+              aria-invalid={field_invalid?(@form[:pr_automation_reaches_prod]) && "true"}
+              aria-describedby={
+                field_describedby(
+                  "project_pr_automation_reaches_prod",
+                  @form[:pr_automation_reaches_prod]
+                )
+              }
+              class="beam-field mt-1"
+            >
+              <option
+                value="unknown"
+                selected={@form[:pr_automation_reaches_prod].value == "unknown"}
+              >
+                unknown (local branch only)
+              </option>
+              <option value="no" selected={@form[:pr_automation_reaches_prod].value == "no"}>
+                no (draft PR allowed)
+              </option>
+              <option value="yes" selected={@form[:pr_automation_reaches_prod].value == "yes"}>
+                yes (push blocked)
+              </option>
+            </select>
+            <.field_errors
+              id="project_pr_automation_reaches_prod-error"
+              field={@form[:pr_automation_reaches_prod]}
+            />
+          </div>
+
+          <div>
+            <label
+              for="project_safe_publish_branch_prefix"
+              class="block text-xs font-semibold text-slate-800"
+            >
+              Safe Publish Branch Prefix
+            </label>
+            <input
+              id="project_safe_publish_branch_prefix"
+              type="text"
+              name="project[safe_publish_branch_prefix]"
+              value={@form[:safe_publish_branch_prefix].value}
+              placeholder="beam/"
+              phx-debounce="400"
+              aria-invalid={field_invalid?(@form[:safe_publish_branch_prefix]) && "true"}
+              aria-describedby={
+                field_describedby(
+                  "project_safe_publish_branch_prefix",
+                  @form[:safe_publish_branch_prefix]
+                )
+              }
+              class="beam-field beam-field-mono mt-1"
+            />
+            <.field_errors
+              id="project_safe_publish_branch_prefix-error"
+              field={@form[:safe_publish_branch_prefix]}
+            />
+          </div>
+        </div>
+
+        <div class="grid gap-4 sm:grid-cols-2">
+          <div>
+            <div class="flex items-center justify-between gap-2">
+              <label
+                for="project_allowed_companion_repos_json"
+                class="block text-xs font-semibold text-slate-800"
+              >
+                Allowed Companion Repos (JSON Array)
+              </label>
+              <button
+                id="insert-template-allowed_companion_repos_json"
+                type="button"
+                phx-click="insert_policy_template"
+                phx-value-field="allowed_companion_repos_json"
+                class="rounded border border-slate-300 bg-white px-2 py-0.5 text-[11px] font-medium text-slate-700 transition-[background-color,transform] duration-150 ease-out hover:bg-slate-50 active:scale-[0.97] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-slate-900"
+              >
+                Insert template
+              </button>
+            </div>
+            <textarea
+              id="project_allowed_companion_repos_json"
+              name="project[allowed_companion_repos_json]"
+              rows="3"
+              phx-debounce="400"
+              placeholder={~s(["https://github.com/org/companion-repo.git"])}
+              aria-invalid={field_invalid?(@form[:allowed_companion_repos_json]) && "true"}
+              aria-describedby={
+                field_describedby(
+                  "project_allowed_companion_repos_json",
+                  @form[:allowed_companion_repos_json],
+                  true
+                )
+              }
+              class="beam-field beam-field-mono mt-1"
+            >{@form[:allowed_companion_repos_json].value}</textarea>
+            <p
+              id="project_allowed_companion_repos_json-hint"
+              class="mt-1 text-[11px] text-slate-600"
+            >
+              Array of repo URLs/paths or objects with <code class="font-mono">"repo_url"</code>.
+            </p>
+            <.field_errors
+              id="project_allowed_companion_repos_json-error"
+              field={@form[:allowed_companion_repos_json]}
+            />
+          </div>
+
+          <div>
+            <div class="flex items-center justify-between gap-2">
+              <label
+                for="project_production_branch_patterns_json"
+                class="block text-xs font-semibold text-slate-800"
+              >
+                Production Branch Patterns (JSON Array)
+              </label>
+              <button
+                id="insert-template-production_branch_patterns_json"
+                type="button"
+                phx-click="insert_policy_template"
+                phx-value-field="production_branch_patterns_json"
+                class="rounded border border-slate-300 bg-white px-2 py-0.5 text-[11px] font-medium text-slate-700 transition-[background-color,transform] duration-150 ease-out hover:bg-slate-50 active:scale-[0.97] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-slate-900"
+              >
+                Insert template
+              </button>
+            </div>
+            <textarea
+              id="project_production_branch_patterns_json"
+              name="project[production_branch_patterns_json]"
+              rows="3"
+              phx-debounce="400"
+              placeholder={~s(["main","master","prod/*","release/*"])}
+              aria-invalid={field_invalid?(@form[:production_branch_patterns_json]) && "true"}
+              aria-describedby={
+                field_describedby(
+                  "project_production_branch_patterns_json",
+                  @form[:production_branch_patterns_json],
+                  true
+                )
+              }
+              class="beam-field beam-field-mono mt-1"
+            >{@form[:production_branch_patterns_json].value}</textarea>
+            <p
+              id="project_production_branch_patterns_json-hint"
+              class="mt-1 text-[11px] text-slate-600"
+            >
+              Protected branch globs blocked from automated push (fail-closed).
+            </p>
+            <.field_errors
+              id="project_production_branch_patterns_json-error"
+              field={@form[:production_branch_patterns_json]}
+            />
+          </div>
+        </div>
+      </details>
+      <details
+        id="project-isolation"
+        class="disclosure"
+        phx-mounted={JS.ignore_attributes("open")}
+      >
+        <summary>
+          <.icon name={:permissions} />Checks, sandbox and connectors
+          <small
+            :if={
+              Enum.any?(
+                [
+                  :named_checks_json,
+                  :sandbox_profile_json,
+                  :risk_rules_json,
+                  :permitted_connectors_json
+                ],
+                &field_invalid?(@form[&1])
+              )
+            }
+            role="alert"
+          >Check fields</small>
+          <.icon name={:down} />
+        </summary>
+        <div>
+          <div class="flex items-center justify-between gap-2">
+            <label
+              for="project_named_checks_json"
+              class="block text-xs font-semibold text-slate-800"
+            >
+              Named Offline Checks (JSON Array · default <code class="font-mono">ex_sandbox_bwrap_offline</code>)
+            </label>
+            <button
+              id="insert-template-named_checks_json"
+              type="button"
+              phx-click="insert_policy_template"
+              phx-value-field="named_checks_json"
+              class="rounded border border-slate-300 bg-white px-2 py-0.5 text-[11px] font-medium text-slate-700 transition-[background-color,transform] duration-150 ease-out hover:bg-slate-50 active:scale-[0.97] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-slate-900"
+            >
+              Insert template
+            </button>
+          </div>
+          <textarea
+            id="project_named_checks_json"
+            name="project[named_checks_json]"
+            rows="4"
+            phx-debounce="400"
+            placeholder={
+              ~s([{"name":"unit_tests","command":"mix test","runner_profile":"ex_sandbox_bwrap_offline","preapproved_offline":true}])
+            }
+            aria-invalid={field_invalid?(@form[:named_checks_json]) && "true"}
+            aria-describedby={
+              field_describedby("project_named_checks_json", @form[:named_checks_json], true)
+            }
+            class="beam-field beam-field-mono mt-1"
+          >{@form[:named_checks_json].value}</textarea>
+          <p id="project_named_checks_json-hint" class="mt-1 text-[11px] text-slate-600">
+            Array of check objects: <code class="font-mono">name</code>,
+            <code class="font-mono">command</code>
+            (string or argv), optional <code class="font-mono">runner_profile</code>,
+            <code class="font-mono">preapproved_offline</code>
+            (boolean), <code class="font-mono">timeout_sec</code>.
+          </p>
+          <.field_errors id="project_named_checks_json-error" field={@form[:named_checks_json]} />
+        </div>
+
+        <div class="grid gap-4 sm:grid-cols-2">
+          <div>
+            <div class="flex items-center justify-between gap-2">
+              <label
+                for="project_sandbox_profile_json"
+                class="block text-xs font-semibold text-slate-800"
+              >
+                Sandbox Profile &amp; Limits (JSON Object)
+              </label>
+              <button
+                id="insert-template-sandbox_profile_json"
+                type="button"
+                phx-click="insert_policy_template"
+                phx-value-field="sandbox_profile_json"
+                class="rounded border border-slate-300 bg-white px-2 py-0.5 text-[11px] font-medium text-slate-700 transition-[background-color,transform] duration-150 ease-out hover:bg-slate-50 active:scale-[0.97] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-slate-900"
+              >
+                Insert template
+              </button>
+            </div>
+            <textarea
+              id="project_sandbox_profile_json"
+              name="project[sandbox_profile_json]"
+              rows="3"
+              phx-debounce="400"
+              placeholder={
+                ~s({"profile":"ex_sandbox_bwrap_offline","timeout_sec":180,"max_memory_mb":2048})
+              }
+              aria-invalid={field_invalid?(@form[:sandbox_profile_json]) && "true"}
+              aria-describedby={
+                field_describedby(
+                  "project_sandbox_profile_json",
+                  @form[:sandbox_profile_json],
+                  true
+                )
+              }
+              class="beam-field beam-field-mono mt-1"
+            >{@form[:sandbox_profile_json].value}</textarea>
+            <p id="project_sandbox_profile_json-hint" class="mt-1 text-[11px] text-slate-600">
+              Object with <code class="font-mono">profile</code>
+              (no host/docker) and positive integer limits (<code class="font-mono">timeout_sec</code>, <code class="font-mono">max_memory_mb</code>, <code class="font-mono">max_pids</code>).
+            </p>
+            <.field_errors
+              id="project_sandbox_profile_json-error"
+              field={@form[:sandbox_profile_json]}
+            />
+          </div>
+
+          <div>
+            <div class="flex items-center justify-between gap-2">
+              <label
+                for="project_risk_rules_json"
+                class="block text-xs font-semibold text-slate-800"
+              >
+                Deterministic Risk Rules (JSON Object)
+              </label>
+              <button
+                id="insert-template-risk_rules_json"
+                type="button"
+                phx-click="insert_policy_template"
+                phx-value-field="risk_rules_json"
+                class="rounded border border-slate-300 bg-white px-2 py-0.5 text-[11px] font-medium text-slate-700 transition-[background-color,transform] duration-150 ease-out hover:bg-slate-50 active:scale-[0.97] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-slate-900"
+              >
+                Insert template
+              </button>
+            </div>
+            <textarea
+              id="project_risk_rules_json"
+              name="project[risk_rules_json]"
+              rows="3"
+              phx-debounce="400"
+              placeholder={
+                ~s({"critical_paths":["infra/*alb*"],"complex_paths":["priv/repo/migrations/*"]})
+              }
+              aria-invalid={field_invalid?(@form[:risk_rules_json]) && "true"}
+              aria-describedby={
+                field_describedby("project_risk_rules_json", @form[:risk_rules_json], true)
+              }
+              class="beam-field beam-field-mono mt-1"
+            >{@form[:risk_rules_json].value}</textarea>
+            <p id="project_risk_rules_json-hint" class="mt-1 text-[11px] text-slate-600">
+              Arrays of strings for <code class="font-mono">critical_paths</code>, <code class="font-mono">complex_paths</code>, <code class="font-mono">critical_keywords</code>, or <code class="font-mono">production_routing</code>.
+            </p>
+            <.field_errors id="project_risk_rules_json-error" field={@form[:risk_rules_json]} />
+          </div>
+        </div>
+
+        <div>
+          <div class="flex items-center justify-between gap-2">
+            <label
+              for="project_permitted_connectors_json"
+              class="block text-xs font-semibold text-slate-800"
+            >
+              Permitted Read-Only Connectors (JSON Array · allowlists only, zero secrets)
+            </label>
+            <button
+              id="insert-template-permitted_connectors_json"
+              type="button"
+              phx-click="insert_policy_template"
+              phx-value-field="permitted_connectors_json"
+              class="rounded border border-slate-300 bg-white px-2 py-0.5 text-[11px] font-medium text-slate-700 transition-[background-color,transform] duration-150 ease-out hover:bg-slate-50 active:scale-[0.97] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-slate-900"
+            >
+              Insert template
+            </button>
+          </div>
+          <textarea
+            id="project_permitted_connectors_json"
+            name="project[permitted_connectors_json]"
+            rows="3"
+            phx-debounce="400"
+            placeholder={
+              ~s([{"connector":"azure_devops","organization":"my-org","project":"my-project","repository":"fixtures","scope":"read_only"}])
+            }
+            aria-invalid={field_invalid?(@form[:permitted_connectors_json]) && "true"}
+            aria-describedby={
+              field_describedby(
+                "project_permitted_connectors_json",
+                @form[:permitted_connectors_json],
+                true
+              )
+            }
+            class="beam-field beam-field-mono mt-1"
+          >{@form[:permitted_connectors_json].value}</textarea>
+          <p id="project_permitted_connectors_json-hint" class="mt-1 text-[11px] text-slate-600">
+            Array of objects with <code class="font-mono">connector</code>
+            and scope allowlists (<code class="font-mono">organization</code>, <code class="font-mono">project</code>, <code class="font-mono">repository</code>, <code class="font-mono">allowed_paths</code>). Never store tokens or secrets.
+          </p>
+          <.field_errors
+            id="project_permitted_connectors_json-error"
+            field={@form[:permitted_connectors_json]}
+          />
+        </div>
+      </details>
+      <div class="flex flex-wrap items-center justify-between gap-3 pt-1">
+        <span class="text-xs text-slate-600">{if @editing_project,
+          do: "Check policy changes before saving.",
+          else: "Review execution and delivery rules before your first run."}</span>
+        <.button
+          type="submit"
+          variant={:primary}
+          phx-disable-with={if @editing_project, do: "Saving policy...", else: "Registering..."}
+        >
+          {if @editing_project, do: "Save changes", else: "Add project"}
+        </.button>
+      </div>
+    </.form>
+  </.card>
+</div>

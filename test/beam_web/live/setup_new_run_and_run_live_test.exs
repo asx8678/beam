@@ -5,7 +5,7 @@ defmodule BeamWeb.SetupNewRunAndRunLiveTest do
 
   alias Beam.{Approvals, Events, Projects, Repo, Runs, RunSupervisor, Scheduler}
   alias Beam.ACP.FakePeer
-  alias Beam.Auth.{LocalSession, UnauthorizedError}
+  alias Beam.Auth.LocalSession
 
   alias Beam.Schemas.{
     ArtifactRecord,
@@ -13,6 +13,7 @@ defmodule BeamWeb.SetupNewRunAndRunLiveTest do
     EvidenceItem,
     Project,
     Run,
+    Task,
     TaskAttempt,
     Validations
   }
@@ -70,7 +71,7 @@ defmodule BeamWeb.SetupNewRunAndRunLiveTest do
       on_exit(fn -> GitFixture.cleanup(fixture) end)
 
       {:ok, view, html} = live(conn, ~p"/setup")
-      assert html =~ "Setup &amp; Environment Preflight"
+      assert has_element?(view, "h1", "Projects")
       assert html =~ "FakePeer"
       assert html =~ "Prohibited (fail-closed)"
 
@@ -123,7 +124,9 @@ defmodule BeamWeb.SetupNewRunAndRunLiveTest do
       assert rendered =~ "azure_devops"
 
       # Edit policy -> bumps policy_version to 2
-      view |> element("button[phx-click='edit_project'][phx-value-id='#{created.id}']") |> render_click()
+      view
+      |> element("button[phx-click='edit_project'][phx-value-id='#{created.id}']")
+      |> render_click()
 
       view
       |> form("#project-form",
@@ -139,15 +142,21 @@ defmodule BeamWeb.SetupNewRunAndRunLiveTest do
       assert render(view) =~ "policy v2"
 
       # Delete unused project succeeds
-      view |> element("button[phx-click='delete_project'][phx-value-id='#{created.id}']") |> render_click()
+      view
+      |> element("button[phx-click='delete_project'][phx-value-id='#{created.id}']")
+      |> render_click()
+
       assert Projects.get_project(created.id) == nil
 
       # Verify BlockedLocal renders exact fail-closed banner with zero host-fallback toggle
       Application.put_env(:beam, :sandbox_runner, Beam.Sandbox.Runners.BlockedLocal)
+      assert Beam.Sandbox.Runner.adapter() == Beam.Sandbox.Runners.BlockedLocal
       {:ok, blocked_view, blocked_html} = live(conn, ~p"/setup")
       assert blocked_html =~ "Blocked — Fail-Closed (No Linux Worker)"
       refute blocked_html =~ "allow_host_fallback"
-      assert render_click(blocked_view, "rerun_preflight") =~ "Blocked — Fail-Closed (No Linux Worker)"
+
+      assert render_click(blocked_view, "rerun_preflight") =~
+               "Blocked — Fail-Closed (No Linux Worker)"
     end
   end
 
@@ -384,7 +393,8 @@ defmodule BeamWeb.SetupNewRunAndRunLiveTest do
         responses: [
           %{
             "result_status" => "confirmed",
-            "deliverable_summary" => "Completed cleanly while browser was closed (lib/sample.ex:1)",
+            "deliverable_summary" =>
+              "Completed cleanly while browser was closed (lib/sample.ex:1)",
             "citations" => [
               %{"source_ref" => "lib/sample.ex:1", "scope" => "Module definition"}
             ]
@@ -671,7 +681,10 @@ defmodule BeamWeb.SetupNewRunAndRunLiveTest do
         artifact_kind: "worker_summary",
         storage_path: art_path,
         content_type: "text/plain",
-        sha256_digest: Validations.sha256_hex("Redacted summary line 1: infra/alb.tf listener removed cleanly."),
+        sha256_digest:
+          Validations.sha256_hex(
+            "Redacted summary line 1: infra/alb.tf listener removed cleanly."
+          ),
         byte_size: 62,
         max_bytes_limit: 4_096,
         was_truncated: false,
@@ -716,7 +729,8 @@ defmodule BeamWeb.SetupNewRunAndRunLiveTest do
         source_ref: "snapshot:dns-export-old",
         observed_at: now,
         scope_description: "DNS records referencing ALB",
-        uncertainty_notes: "Attach a newer snapshot or authorize a read-only check of the DNS repository.",
+        uncertainty_notes:
+          "Attach a newer snapshot or authorize a read-only check of the DNS repository.",
         commit_sha: @head_sha,
         inputs_digest: String.duplicate("3", 64),
         environment_digest: @env_digest,
@@ -809,7 +823,8 @@ defmodule BeamWeb.SetupNewRunAndRunLiveTest do
 
       # 2. Switch to ?view=graph -> pinned banner STILL above graph, DAG nodes render
       graph_html = view |> element("#view-toggle-graph") |> render_click()
-      assert graph_html =~ "id=\"run-dag-graph\""
+      assert graph_html =~ ~s(id="run-dag-graph")
+      assert has_element?(view, "#graph-viewport[phx-hook=WorkflowCanvas] button[data-zoom=fit]")
       assert graph_html =~ "id=\"pinned-blocker-banner\""
       {banner_pos_g, _} = :binary.match(graph_html, "id=\"pinned-blocker-banner\"")
       {graph_pos, _} = :binary.match(graph_html, "id=\"run-dag-graph\"")
@@ -890,17 +905,18 @@ defmodule BeamWeb.SetupNewRunAndRunLiveTest do
                "nav[aria-label='Primary navigation'] a[href='/runs/#{run.id}']"
              )
 
-      # Server-side authz check: rotating operator token rejects mutating event even on an open LiveView!
+      # Server-side authz check: rotating operator token rejects mutating event on an open LiveView cleanly!
       run2 = create_run!(operator, project)
       {:ok, view_auth, _} = live(conn, ~p"/runs/#{run2.id}")
       {:ok, _} = LocalSession.rotate_token(state_dir)
 
-      assert_raise UnauthorizedError, fn ->
-        # Trigger server-authorized mutation directly after token rotation
-        Runs.pause_run(run2.id, operator)
-      end
+      assert {:error, {:redirect, %{to: "/unlock", flash: flash_token}}} =
+               result = view_auth |> element("#pause-run-btn") |> render_click()
 
-      assert Process.alive?(view_auth.pid)
+      assert is_binary(flash_token)
+      {:ok, unlock_conn} = follow_redirect(result, conn, "/unlock")
+      assert html_response(unlock_conn, 200) =~ "no longer authorized"
+      assert Runs.get_run!(run2.id).status == "running"
     end
   end
 
@@ -961,8 +977,12 @@ defmodule BeamWeb.SetupNewRunAndRunLiveTest do
         })
 
       {:ok, view2, populated_html} = live(conn, ~p"/setup")
-      # With >= 1 project, Preflight details starts expanded
-      assert populated_html =~ ~r/<details[^>]*id="preflight-diagnostics-details"[^>]*open/
+      # Projects prioritizes repositories; Settings opens the full diagnostics.
+      refute has_element?(view2, "#preflight-diagnostics-details[open]")
+      assert has_element?(view2, "#preflight-status-bar", "Sandbox")
+      {:ok, settings, _} = live(conn, ~p"/settings")
+      assert has_element?(settings, "#preflight-diagnostics-details[open]")
+      refute has_element?(settings, "#project-form")
       assert populated_html =~ ~s(phx-hook="ScrollIntoView")
       # Delete button requires browser confirmation
       assert has_element?(
@@ -1277,6 +1297,255 @@ defmodule BeamWeb.SetupNewRunAndRunLiveTest do
       assert after_event_html =~ "snapshot://local/draft-dns"
       assert after_event_html =~ "Typed before live event"
       assert after_event_html =~ "status=running"
+    end
+
+    test "SetupLive probes Kiro ACP asynchronously and preserves #preflight-diagnostics-details across form edits",
+         %{conn: conn, state_dir: state_dir} do
+      orig_acp_client = Application.get_env(:beam, :acp_client)
+      orig_kiro_exe = Application.get_env(:beam, :kiro_executable)
+
+      elixir_exe = System.find_executable("elixir")
+      fake_stdio_script = Path.expand("../../support/fake_acp_stdio.exs", __DIR__)
+      wrapper_path = Path.join(state_dir, "fake_kiro_wrapper.sh")
+
+      File.write!(wrapper_path, """
+      #!/bin/sh
+      if [ "$1" = "--version" ]; then
+        echo "kiro-cli 1.9.0-test"
+        exit 0
+      fi
+      exec "#{elixir_exe}" "#{fake_stdio_script}" --mode=v3
+      """)
+
+      File.chmod!(wrapper_path, 0o755)
+      Application.put_env(:beam, :acp_client, Beam.ACP.KiroPort)
+      Application.put_env(:beam, :kiro_executable, wrapper_path)
+
+      on_exit(fn ->
+        Application.put_env(:beam, :acp_client, orig_acp_client)
+
+        if is_nil(orig_kiro_exe) do
+          Application.delete_env(:beam, :kiro_executable)
+        else
+          Application.put_env(:beam, :kiro_executable, orig_kiro_exe)
+        end
+      end)
+
+      {:ok, view, _initial_html} = live(conn, ~p"/setup")
+      probed_html = render_async(view, 10_000)
+
+      assert probed_html =~ "kiro-cli 1.9.0-test"
+      assert probed_html =~ "authenticated"
+      assert probed_html =~ "ACP v3"
+      assert probed_html =~ "haiku_5_5"
+      assert probed_html =~ "default, low, max"
+
+      # Expand #preflight-diagnostics-details via LiveView toggle; typing into #project-form must keep it open
+      refute probed_html =~ ~r/<details[^>]*id="preflight-diagnostics-details"[^>]*open/
+
+      expanded_html = view |> element("#preflight-status-bar") |> render_click()
+      assert expanded_html =~ ~r/<details[^>]*id="preflight-diagnostics-details"[^>]*open/
+
+      after_type_html =
+        view
+        |> form("#project-form", project: %{name: "keep-details-open"})
+        |> render_change()
+
+      assert after_type_html =~ ~r/<details[^>]*id="preflight-diagnostics-details"[^>]*open/
+
+      # Explicit Re-run Preflight runs async ACP probe cleanly too
+      _ = render_click(view, "rerun_preflight")
+      rerun_html = render_async(view, 10_000)
+      assert rerun_html =~ "ACP v3"
+      assert rerun_html =~ "authenticated"
+    end
+
+    test "NewRunLive rejects blank pr_ref in pr_review mode, previews non-bare local repos, and attaches host_path snapshots",
+         %{conn: conn, operator: operator} do
+      fixture = GitFixture.create_repo()
+      on_exit(fn -> GitFixture.cleanup(fixture) end)
+
+      # Register non-bare local working tree (contains .git/HEAD, not bare HEAD)
+      project =
+        create_project!(operator, %{
+          name: "non-bare-worktree-proj",
+          repo_url: fixture.work_path,
+          default_branch: fixture.default_branch
+        })
+
+      {:ok, view, preview_html} = live(conn, ~p"/runs/new?project_id=#{project.id}")
+      # Non-bare local repo resolves exact base SHA in pre-launch preview
+      assert preview_html =~ fixture.base_sha
+      assert preview_html =~ String.slice(fixture.base_sha, 0, 7)
+
+      # Submitting mode=pr_review with blank pr_ref is rejected cleanly with 0 runs created
+      err_html =
+        view
+        |> form("#new-run-form",
+          run: %{
+            project_id: project.id,
+            mode: "pr_review",
+            goal: "Review PR https://github.com/acme/non-bare-worktree-proj/pull/77",
+            pr_ref: ""
+          }
+        )
+        |> render_submit()
+
+      assert err_html =~ ~s(id="new-run-error")
+      assert err_html =~ "PR Head Ref / Branch"
+      assert Repo.aggregate(Run, :count) == 0
+
+      # Submitting goal run with local snapshot path includes "host_path" in data_sources_json
+      view
+      |> form("#new-run-form",
+        run: %{
+          project_id: project.id,
+          mode: "goal",
+          include_snapshot: "true"
+        }
+      )
+      |> render_change()
+
+      assert {:error, {:live_redirect, %{to: "/runs/" <> run_id}}} =
+               view
+               |> form("#new-run-form",
+                 run: %{
+                   project_id: project.id,
+                   mode: "goal",
+                   goal: "Investigate non-bare repo with local snapshot",
+                   include_snapshot: "true",
+                   snapshot_name: "local-fixture.json",
+                   snapshot_ref: "/snapshots/local-fixture.json"
+                 }
+               )
+               |> render_submit()
+
+      RunSupervisor.stop_run(run_id)
+      created_run = Runs.get_run!(run_id)
+      sources = Jason.decode!(created_run.data_sources_json)
+
+      assert Enum.any?(sources, fn s ->
+               s["name"] == "local-fixture.json" and
+                 s["host_path"] == "/snapshots/local-fixture.json"
+             end)
+    end
+
+    test "RunLive resolve_effort_mismatch clears effort_mismatch_json, updates fallback policy, unblocks task, and keeps #run-events-details open",
+         %{conn: conn, operator: operator} do
+      project = create_project!(operator, %{name: "effort-resolve-proj"})
+
+      run =
+        create_run!(operator, project, %{
+          goal: "Verify effort mismatch resolution and persistent details"
+        })
+
+      {:ok, rev} =
+        RevisionEngine.apply_proposal(run.id, %{
+          "based_on_revision" => 0,
+          "tasks" => [
+            %{
+              "id" => "blocked_by_effort",
+              "kind" => "investigate",
+              "objective" => "Blocked on ACP effort mismatch",
+              "deliverable" => "Finding"
+            }
+          ]
+        })
+
+      [task] = rev.tasks
+      now = Validations.utc_now_usec()
+      now_iso = Validations.iso8601_usec(now)
+
+      mismatch_json =
+        Jason.encode!(%{
+          "requested_effort" => "max",
+          "active_effort" => "default",
+          "message" => "Haiku Max effort unavailable; blocked pending operator fallback."
+        })
+
+      # Set effort_mismatch_json and move task to awaiting_approval WITHOUT pre-creating PendingDecision
+      Repo.query!(
+        "UPDATE runs SET effort_mismatch_json = ?1, effort_fallback_policy = 'block_and_ask', updated_at = ?2 WHERE id = ?3",
+        [mismatch_json, now_iso, run.id]
+      )
+
+      Repo.query!(
+        "UPDATE tasks SET status = 'awaiting_approval', updated_at = ?1 WHERE id = ?2",
+        [now_iso, task.id]
+      )
+
+      # Seed > 50 run events so "Show all events" button renders
+      for i <- 1..210 do
+        Events.append_event!(run.id, %{
+          event_type: "bulk_event_#{i}",
+          entity_type: "run",
+          entity_id: run.id,
+          actor: "system",
+          payload: %{idx: i}
+        })
+      end
+
+      {:ok, view, html} = live(conn, ~p"/runs/#{run.id}")
+      assert html =~ ~s(id="effort-mismatch-alert")
+
+      # Click "Resolve effort mismatch" -> creates + approves PendingDecision, clears effort_mismatch_json, unblocks task!
+      resolved_html =
+        view
+        |> element("button[phx-click='resolve_effort_mismatch']")
+        |> render_click()
+
+      refute resolved_html =~ ~s(id="effort-mismatch-alert")
+      reloaded_run = Runs.get_run!(run.id)
+      assert reloaded_run.effort_mismatch_json == nil
+      assert reloaded_run.effort_fallback_policy == "downgrade_to_haiku_standard"
+      assert Repo.get!(Task, task.id).status == "ready"
+
+      # Open #run-events-details, click "Show all events", and send a live :run_event -> details MUST stay open!
+      open_html = view |> element("#run-events-summary") |> render_click()
+      assert open_html =~ ~r/<details[^>]*id="run-events-details"[^>]*open/
+
+      all_events_html = view |> element("#toggle-all-events-btn") |> render_click()
+      assert all_events_html =~ ~r/<details[^>]*id="run-events-details"[^>]*open/
+      assert all_events_html =~ "Showing all"
+      refute all_events_html =~ ">bulk_event_1<"
+      older = view |> element("button[phx-click=older_events]") |> render_click()
+      assert older =~ ">bulk_event_1<"
+      view |> element("button[phx-click=latest_events]") |> render_click()
+
+      live_ev =
+        Events.append_event!(run.id, %{
+          event_type: "after_open_event",
+          entity_type: "run",
+          entity_id: run.id,
+          actor: "system",
+          payload: %{step: 99}
+        })
+
+      Events.broadcast_after_commit(live_ev)
+
+      after_live_html = render(view)
+      assert after_live_html =~ ~r/<details[^>]*id="run-events-details"[^>]*open/
+      assert after_live_html =~ "after_open_event"
+
+      # Attach snapshot with local path includes "host_path"
+      view |> element("#toggle-snapshot-btn") |> render_click()
+
+      view
+      |> form("#attach-snapshot-form",
+        snapshot: %{
+          name: "live-host-snap.json",
+          source_ref: "/snapshots/live-host-snap.json",
+          notes: "Host path check"
+        }
+      )
+      |> render_submit()
+
+      sources = Runs.get_run!(run.id).data_sources_json |> Jason.decode!()
+
+      assert Enum.any?(sources, fn s ->
+               s["name"] == "live-host-snap.json" and
+                 s["host_path"] == "/snapshots/live-host-snap.json"
+             end)
     end
   end
 

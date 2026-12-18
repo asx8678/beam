@@ -141,7 +141,10 @@ defmodule Beam.ACP.BriefBuilder do
           |> String.trim()
         else
           kind = to_string(fetch_field(clean_input, :kind, "investigate"))
-          deliverable = format_value(fetch_field(clean_input, :deliverable, "Structured cited finding"))
+
+          deliverable =
+            format_value(fetch_field(clean_input, :deliverable, "Structured cited finding"))
+
           criteria = format_list(fetch_field(clean_input, :acceptance_criteria, []))
           commit_sha = format_value(fetch_field(clean_input, :commit_sha, "pinned"))
           input_refs = format_list(fetch_field(clean_input, :input_refs, []))
@@ -201,7 +204,9 @@ defmodule Beam.ACP.BriefBuilder do
         capped = Redactor.redact_and_truncate(cleaned, section_cap)
 
         block = "### #{heading}\n#{capped.content}"
-        {[block | blocks], Map.put(acc_map, key, capped.content), trunc_flag or capped.was_truncated}
+
+        {[block | blocks], Map.put(acc_map, key, capped.content),
+         trunc_flag or capped.was_truncated}
       end)
 
     combined =
@@ -285,7 +290,10 @@ defmodule Beam.ACP.BriefBuilder do
 
   defp format_section(:relevant_diff, %{diff: diff} = map) do
     sha = Map.get(map, :commit_sha) || Map.get(map, "commit_sha")
-    diff_sha = Map.get(map, :diff_sha256) || Map.get(map, "diff_sha256") || sha256_hex(to_string(diff))
+
+    diff_sha =
+      Map.get(map, :diff_sha256) || Map.get(map, "diff_sha256") || sha256_hex(to_string(diff))
+
     header = ["commit_sha=#{sha || "unspecified"}", "diff_sha256=#{diff_sha}"] |> Enum.join(" ")
     "#{header}\n```diff\n#{to_string(diff)}\n```"
   end
@@ -342,7 +350,9 @@ defmodule Beam.ACP.BriefBuilder do
   defp format_list(other), do: format_value(other)
 
   defp format_value(val) when is_binary(val), do: String.trim(val)
-  defp format_value(val) when is_number(val) or is_boolean(val) or is_atom(val), do: to_string(val)
+
+  defp format_value(val) when is_number(val) or is_boolean(val) or is_atom(val),
+    do: to_string(val)
 
   defp format_value(val) when is_map(val) do
     clean = Map.reject(val, fn {k, _} -> prohibited_key?(k) end)

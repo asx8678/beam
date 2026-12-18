@@ -113,6 +113,14 @@ defmodule Beam.Connectors.Source do
   @sha_regex ~r/\A([0-9a-fA-F]{40}|[0-9a-fA-F]{64})\z/
   @segment_regex ~r/\A[A-Za-z0-9._-]+\z/
   @default_max_bytes 1_048_576
+  @hard_max_bytes 10 * 1024 * 1024
+
+  @doc """
+  Returns the hard upper byte ceiling (`10 MiB`) enforced across all connector
+  fetches and receipts.
+  """
+  @spec hard_max_bytes() :: pos_integer()
+  def hard_max_bytes, do: @hard_max_bytes
 
   @callback describe_request(FetchSpec.t() | map()) ::
               {:ok, FetchDescription.t()} | {:error, term()}
@@ -142,7 +150,7 @@ defmodule Beam.Connectors.Source do
     Keyword.get(opts, :connector_adapter) ||
       Keyword.get(opts, :adapter) ||
       Application.get_env(:beam, __MODULE__, [])[:adapter] ||
-      Application.get_env(:beam, :connector_source, Beam.Connectors.FakeAzureDevOps)
+      Application.get_env(:beam, :connector_source, Beam.UnconfiguredProvider)
   end
 
   @doc """
@@ -212,9 +220,9 @@ defmodule Beam.Connectors.Source do
     repository = fetch_string(spec, :repository)
     commit_sha = fetch_string(spec, :commit_sha) || fetch_string(spec, :revision)
     raw_path = fetch_string(spec, :path)
-    max_bytes = fetch_pos_int(spec, :max_bytes, @default_max_bytes)
 
-    with :ok <- validate_segment(:organization, organization),
+    with {:ok, max_bytes} <- resolve_max_bytes(spec),
+         :ok <- validate_segment(:organization, organization),
          :ok <- validate_segment(:project, project),
          :ok <- validate_segment(:repository, repository),
          {:ok, normalized_sha} <- validate_commit_sha(commit_sha),
@@ -376,13 +384,25 @@ defmodule Beam.Connectors.Source do
     end
   end
 
-  defp fetch_pos_int(map, key, default) do
+  defp resolve_max_bytes(map) do
     val =
-      case Map.fetch(map, key) do
+      case Map.fetch(map, :max_bytes) do
         {:ok, v} when not is_nil(v) -> v
-        _ -> Map.get(map, Atom.to_string(key))
+        _ -> Map.get(map, "max_bytes")
       end
 
-    if is_integer(val) and val > 0, do: val, else: default
+    cond do
+      is_nil(val) ->
+        {:ok, @default_max_bytes}
+
+      is_integer(val) and val > 0 and val <= @hard_max_bytes ->
+        {:ok, val}
+
+      is_integer(val) and val > @hard_max_bytes ->
+        {:error, {:max_bytes_exceeded, %{requested: val, max_allowed: @hard_max_bytes}}}
+
+      true ->
+        {:error, :invalid_max_bytes}
+    end
   end
 end

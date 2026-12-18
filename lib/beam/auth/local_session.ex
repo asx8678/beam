@@ -164,9 +164,10 @@ defmodule Beam.Auth.LocalSession do
 
   @doc """
   Verifies a submitted raw operator token against the live `operator.token`
-  using constant-time `Plug.Crypto.secure_compare/2`.
+  using constant-time `Plug.Crypto.secure_compare/2` from a single atomic disk
+  read, returning `{:ok, token_digest}` on match.
   """
-  @spec verify_token(term(), String.t()) :: :ok | {:error, :invalid_token}
+  @spec verify_token(term(), String.t()) :: {:ok, String.t()} | {:error, :invalid_token}
   def verify_token(submitted, dir \\ state_dir())
 
   def verify_token(submitted, dir) when is_binary(submitted) do
@@ -174,7 +175,7 @@ defmodule Beam.Auth.LocalSession do
     expected = read_operator_token(dir)
 
     if byte_size(trimmed) > 0 and Plug.Crypto.secure_compare(trimmed, expected) do
-      :ok
+      {:ok, compute_token_digest(expected)}
     else
       {:error, :invalid_token}
     end

@@ -1,0 +1,219 @@
+<%!-- Newly Launched Check Rerun Banner --%>
+<div
+  :if={@last_rerun_result}
+  id="rerun-launched-banner"
+  role="status"
+  class="rounded-xl border border-emerald-300 bg-emerald-50 px-5 py-4 text-sm text-emerald-950"
+>
+  <div class="flex flex-wrap items-center justify-between gap-2">
+    <div>
+      <span class="font-semibold">
+        New verification run launched: <span class="font-mono">{@last_rerun_result.run.id}</span>
+      </span>
+      <p class="mt-0.5 text-xs text-emerald-900">
+        Created {@last_rerun_result.task_count} verification check(s)
+        ({Enum.join(@last_rerun_result.check_names, ", ")}) using {@last_rerun_result.input_mode} inputs. This historical run remains immutable.
+      </p>
+    </div>
+    <div class="flex items-center gap-2">
+      <.link
+        navigate={"/runs/#{@last_rerun_result.run.id}"}
+        class="rounded-md bg-emerald-800 px-3 py-1.5 text-xs font-medium text-white hover:bg-emerald-900"
+      >
+        Open New Run &rarr;
+      </.link>
+      <.link
+        navigate={"/history/#{@last_rerun_result.run.id}"}
+        class="rounded-md border border-emerald-400 bg-white px-3 py-1.5 text-xs font-medium text-emerald-900 hover:bg-emerald-100"
+      >
+        Inspect in History
+      </.link>
+    </div>
+  </div>
+</div>
+
+<%!-- Read-Only Run Summary --%>
+<div id="historical-run-summary">
+  <.card>
+    <:header>
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div class="flex flex-wrap items-center gap-2">
+          <h2 class="text-sm font-semibold text-slate-950">{@run.goal}</h2>
+          <.status_badge tone={run_status_tone(@run.status)}>{@run.status}</.status_badge>
+          <.status_badge tone={risk_tone(@run.risk_category)}>
+            {@run.risk_category}
+          </.status_badge>
+          <.status_badge tone={:info}>Read-only Historical Record</.status_badge>
+        </div>
+        <span class="font-mono text-xs text-slate-600">
+          Policy snapshot v{@run.policy_version_snapshot} · Current project policy v{@project.policy_version}
+        </span>
+      </div>
+    </:header>
+
+    <dl class="grid gap-4 text-xs sm:grid-cols-4">
+      <div>
+        <dt class="font-medium text-slate-600">Base Commit</dt>
+        <dd class="mt-1.5">
+          <.sha_badge
+            id={"history-show-base-sha-#{@run.id}"}
+            sha={@run.base_commit_sha}
+            show_full={true}
+          />
+        </dd>
+      </div>
+      <div>
+        <dt class="font-medium text-slate-600">Candidate / Head Commit</dt>
+        <% active = @run.candidate_commit_sha || @run.head_commit_sha %>
+        <dd class="mt-1.5">
+          <.sha_badge
+            id={"history-show-cand-sha-#{@run.id}"}
+            sha={active}
+            show_full={true}
+          />
+        </dd>
+      </div>
+      <div>
+        <dt class="font-medium text-slate-600">Opus Turns &amp; Credits</dt>
+        <dd class="mt-1 font-mono font-semibold text-slate-900">
+          Opus: {@run.opus_turns_spent} / {@run.opus_turn_allowance}
+        </dd>
+        <dd class="font-mono text-[11px] text-slate-600">
+          Reported: {format_credits(@run.credits_reported_total_micros)}
+        </dd>
+      </div>
+      <div>
+        <dt class="font-medium text-slate-600">Timestamps</dt>
+        <dd class="mt-1 font-mono text-[11px] text-slate-700">
+          Started: {format_utc(@run.started_at || @run.inserted_at)}
+        </dd>
+        <dd class="font-mono text-[11px] text-slate-600">
+          Completed: {format_utc(@run.completed_at)}
+        </dd>
+      </div>
+    </dl>
+  </.card>
+</div>
+
+<%!-- Evidence Applicability Indicator (Strictly Read-Only Archive vs Current Project Policy) --%>
+<section id="evidence-applicability-section">
+  <.card>
+    <:header>
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h2 class="text-sm font-semibold text-slate-950">
+            Evidence validity
+          </h2>
+          <p class="text-xs text-slate-600">
+            Original evidence compared with today’s checks and policy v{@project.policy_version}. Rerun previews do not change this record.
+          </p>
+        </div>
+        <% applicable_count = Enum.count(@evidence_rows, & &1.applicable?) %>
+        <% invalidated_count = length(@evidence_rows) - applicable_count %>
+        <div class="flex items-center gap-1.5">
+          <.status_badge tone={:ok}>{applicable_count} Applicable</.status_badge>
+          <.status_badge tone={if(invalidated_count > 0, do: :danger, else: :neutral)}>
+            {invalidated_count} Invalidated
+          </.status_badge>
+        </div>
+      </div>
+    </:header>
+
+    <%= if @evidence_rows == [] do %>
+      <p class="text-sm text-slate-600">
+        No historical evidence items recorded for this run.
+      </p>
+    <% else %>
+      <div class="overflow-x-auto">
+        <table class="min-w-full divide-y divide-slate-200 text-left text-xs">
+          <thead class="bg-slate-50 text-[11px] font-semibold uppercase tracking-wider text-slate-600">
+            <tr>
+              <th scope="col" class="px-3 py-2">Evidence &amp; Source</th>
+              <th scope="col" class="px-3 py-2">Commit &amp; Policy</th>
+              <th scope="col" class="px-3 py-2">Stored Result</th>
+              <th scope="col" class="px-3 py-2">Current Policy Applicability</th>
+              <th scope="col" class="px-3 py-2">Summary</th>
+            </tr>
+          </thead>
+          <tbody class="divide-y divide-slate-200 bg-white">
+            <%= for row <- @evidence_rows do %>
+              <tr id={"history-evidence-#{row.evidence.id}"} class="align-top">
+                <td class="px-3 py-2.5">
+                  <div class="font-medium text-slate-900">
+                    {row.check_name || row.evidence.source_ref}
+                  </div>
+                  <div class="font-mono text-[11px] text-slate-600">
+                    {row.evidence.evidence_kind} · {row.evidence.source_ref}
+                  </div>
+                </td>
+                <td class="px-3 py-2.5 space-y-1 font-mono text-[11px] text-slate-700">
+                  <div class="flex flex-wrap items-center gap-1.5">
+                    <.sha_badge
+                      id={"history-ev-sha-#{row.evidence.id}"}
+                      sha={row.evidence.commit_sha}
+                    />
+                    <span class="text-slate-600">· policy v{row.evidence.policy_version}</span>
+                  </div>
+                  <div class="flex flex-wrap items-center gap-1.5">
+                    <span class="text-slate-600">digest:</span>
+                    <.sha_badge
+                      id={"history-ev-digest-#{row.evidence.id}"}
+                      sha={row.evidence.composite_binding_digest}
+                    />
+                  </div>
+                </td>
+                <td class="whitespace-nowrap px-3 py-2.5 space-y-1">
+                  <div>
+                    <%= case row.evidence.assertions_passed do %>
+                      <% true -> %>
+                        <.status_badge tone={:ok}>PASS</.status_badge>
+                      <% false -> %>
+                        <.status_badge tone={:danger}>FAIL</.status_badge>
+                      <% nil -> %>
+                        <.status_badge tone={:neutral}>
+                          {row.evidence.certainty}
+                        </.status_badge>
+                    <% end %>
+                  </div>
+                  <div class="font-mono text-[10px] text-slate-600">
+                    archive: {row.stored_status}
+                  </div>
+                </td>
+                <td class="px-3 py-2.5">
+                  <%= if row.applicable? do %>
+                    <.status_badge tone={:ok}>Applicable</.status_badge>
+                  <% else %>
+                    <div class="space-y-1">
+                      <.status_badge tone={:danger}>Invalidated</.status_badge>
+                      <div class="text-[11px] font-medium text-rose-800">
+                        {format_blocker_atom(row.reason)}
+                      </div>
+                      <div class="font-mono text-[10px] text-rose-700">
+                        {row.reason}
+                      </div>
+                      <div
+                        :for={extra <- row.extra_reasons}
+                        class="font-mono text-[10px] text-rose-700"
+                      >
+                        {extra}
+                      </div>
+                    </div>
+                  <% end %>
+                </td>
+                <td class="max-w-md px-3 py-2.5 text-slate-700">
+                  <p class="break-words">{row.evidence.summary_redacted}</p>
+                  <p
+                    :if={non_blank(row.evidence.uncertainty_notes)}
+                    class="mt-0.5 break-words text-amber-800"
+                  >
+                    Uncertainty: {row.evidence.uncertainty_notes}
+                  </p>
+                </td>
+              </tr>
+            <% end %>
+          </tbody>
+        </table>
+      </div>
+    <% end %>
+  </.card>
+</section>

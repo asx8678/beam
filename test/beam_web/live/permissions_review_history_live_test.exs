@@ -76,15 +76,16 @@ defmodule BeamWeb.PermissionsReviewHistoryLiveTest do
   end
 
   defp stop_all_supervised_runs_and_workers do
-    if Process.whereis(WorkersSupervisor) do
-      for pid <- WorkersSupervisor.which_workers() do
-        _ = WorkersSupervisor.stop_worker(pid)
-      end
-    end
-
+    # Stop dispatch and monitoring before shutting down workers using the shared connection.
     if Process.whereis(RunSupervisor) do
       for pid <- RunSupervisor.which_runs() do
         _ = RunSupervisor.stop_run(pid)
+      end
+    end
+
+    if Process.whereis(WorkersSupervisor) do
+      for pid <- WorkersSupervisor.which_workers() do
+        _ = WorkersSupervisor.stop_worker(pid)
       end
     end
   end
@@ -101,7 +102,9 @@ defmodule BeamWeb.PermissionsReviewHistoryLiveTest do
     risk_category = Keyword.get(opts, :risk_category, "routine")
     base_sha = Keyword.get(opts, :base_commit_sha, @base_sha)
     head_sha = Keyword.get(opts, :head_commit_sha, @head_sha)
-    candidate_sha = Keyword.get(opts, :candidate_commit_sha, if(read_only?, do: nil, else: @cand_sha))
+
+    candidate_sha =
+      Keyword.get(opts, :candidate_commit_sha, if(read_only?, do: nil, else: @cand_sha))
 
     named_checks =
       Keyword.get(opts, :named_checks, [
@@ -183,9 +186,11 @@ defmodule BeamWeb.PermissionsReviewHistoryLiveTest do
         opus_turn_allowance: opus_allowance,
         opus_turns_spent: Keyword.get(opts, :opus_turns_spent, 0),
         opus_turns_reserved: Keyword.get(opts, :opus_turns_reserved, 0),
-        opus_final_review_required: Keyword.get(opts, :opus_final_review_required, risk_category == "critical"),
+        opus_final_review_required:
+          Keyword.get(opts, :opus_final_review_required, risk_category == "critical"),
         opus_final_review_candidate_sha: Keyword.get(opts, :opus_final_review_candidate_sha),
-        human_critical_review_candidate_sha: Keyword.get(opts, :human_critical_review_candidate_sha),
+        human_critical_review_candidate_sha:
+          Keyword.get(opts, :human_critical_review_candidate_sha),
         credit_limit_micros: 5_000_000,
         credits_reported_total_micros: Keyword.get(opts, :credits_reported_total_micros, 0),
         time_limit_sec: 3600,
@@ -493,7 +498,10 @@ defmodule BeamWeb.PermissionsReviewHistoryLiveTest do
 
       # Exactly one tab succeeded and the losing tab saw already-decided
       winner_count =
-        Enum.count([html1_after, html2_after], &String.contains?(&1, "Approved and fetched read-only fixture once"))
+        Enum.count(
+          [html1_after, html2_after],
+          &String.contains?(&1, "Approved and fetched read-only fixture once")
+        )
 
       loser_count =
         Enum.count([html1_after, html2_after], fn h ->
@@ -504,7 +512,9 @@ defmodule BeamWeb.PermissionsReviewHistoryLiveTest do
       assert loser_count == 1
 
       # SHA-256 persisted on external_actions and rendered in Decision History
-      [ext_action] = Repo.all(from ea in ExternalAction, where: ea.pending_decision_id == ^decision.id)
+      [ext_action] =
+        Repo.all(from ea in ExternalAction, where: ea.pending_decision_id == ^decision.id)
+
       assert ext_action.status == "succeeded"
       assert ext_action.payload_digest == expected_sha256
 
@@ -516,7 +526,14 @@ defmodule BeamWeb.PermissionsReviewHistoryLiveTest do
       assert final_tab1_html =~ "local_owner"
 
       # Zero credentials leaked into rendered HTML of either tab
-      for html <- [html1_before, html2_before, html1_after, html2_after, final_tab1_html, final_tab2_html] do
+      for html <- [
+            html1_before,
+            html2_before,
+            html1_after,
+            html2_after,
+            final_tab1_html,
+            final_tab2_html
+          ] do
         refute html =~ secret_pat
         refute html =~ raw_token
       end
@@ -526,7 +543,13 @@ defmodule BeamWeb.PermissionsReviewHistoryLiveTest do
          %{conn: conn} do
       %{run: run, plan_rev: rev} = seed_project_and_run()
       verify_task = insert_task!(run, rev, %{logical_key: "verify_checkout", status: "ready"})
-      independent_task = insert_task!(run, rev, %{kind: "investigate", logical_key: "independent_scan", status: "ready"})
+
+      independent_task =
+        insert_task!(run, rev, %{
+          kind: "investigate",
+          logical_key: "independent_scan",
+          status: "ready"
+        })
 
       {:ok, decision} =
         Approvals.create_request(%{
@@ -542,8 +565,9 @@ defmodule BeamWeb.PermissionsReviewHistoryLiveTest do
 
       html_after_deny =
         view
-        |> element("#deny-#{decision.id}")
-        |> render_click()
+        |> form("#decision-note-form-#{decision.id}")
+        |> put_submitter("#deny-#{decision.id}")
+        |> render_submit()
 
       assert FakeAzureDevOps.fetch_count() == 0
       assert html_after_deny =~ "Request denied"
@@ -568,7 +592,12 @@ defmodule BeamWeb.PermissionsReviewHistoryLiveTest do
 
       updated_run = Repo.get!(Run, run.id)
       sources = Jason.decode!(updated_run.data_sources_json)
-      assert Enum.any?(sources, fn s -> s["name"] == "sanitized_order_snapshot" and s["path"] == "/snapshots/order_sanitized.json" end)
+
+      assert Enum.any?(sources, fn s ->
+               s["name"] == "sanitized_order_snapshot" and
+                 s["path"] == "/snapshots/order_sanitized.json" and
+                 s["host_path"] == "/snapshots/order_sanitized.json"
+             end)
     end
 
     test "blocked_no_override renders ZERO override button and rejects forged fetch_once with policy-blocked error",
@@ -659,8 +688,9 @@ defmodule BeamWeb.PermissionsReviewHistoryLiveTest do
 
       html_after =
         view
-        |> element("#fetch-once-#{decision.id}")
-        |> render_click()
+        |> form("#decision-note-form-#{decision.id}")
+        |> put_submitter("#fetch-once-#{decision.id}")
+        |> render_submit()
 
       assert has_element?(view, "#flash-error")
       refute has_element?(view, "#flash-info")
@@ -672,7 +702,39 @@ defmodule BeamWeb.PermissionsReviewHistoryLiveTest do
       assert has_element?(view, "#attach-snapshot-form")
     end
 
-    test "expired decision disables buttons, CountdownTimer decision_expired expires stale rows, and snapshot form preserves typed inputs",
+    test "already-expired pending decision sweeps automatically on load without relying on JS",
+         %{conn: conn} do
+      %{run: run, plan_rev: rev} = seed_project_and_run()
+      task = insert_task!(run, rev, %{logical_key: "expired_on_load_check", status: "ready"})
+
+      {:ok, decision} =
+        Approvals.create_request(%{
+          run_id: run.id,
+          task_id: task.id,
+          decision_kind: "test_access_fetch",
+          check_name: "checkout_regression",
+          resource: ado_resource(),
+          agent_rationale: "Already past expiry before page load"
+        })
+
+      past_expiry = DateTime.add(Validations.utc_now_usec(), -30, :second)
+
+      Repo.update_all(
+        from(d in PendingDecision, where: d.id == ^decision.id),
+        set: [expires_at: past_expiry]
+      )
+
+      {:ok, view, html} = live(conn, "/runs/#{run.id}/permissions")
+
+      assert Repo.get!(PendingDecision, decision.id).status == "expired"
+      assert Repo.get!(Task, task.id).status == "blocked"
+      refute has_element?(view, "#pending-decision-#{decision.id}")
+      assert has_element?(view, "#history-decision-#{decision.id}")
+      assert has_element?(view, "#history-attach-snapshot-#{decision.id}")
+      assert html =~ "0 pending"
+    end
+
+    test "CountdownTimer decision_expired expires live rows, requires live authz, preserves snapshot form inputs, and keeps bindings <details> open",
          %{conn: conn} do
       %{run: run, plan_rev: rev} = seed_project_and_run()
       task = insert_task!(run, rev, %{logical_key: "expiring_check", status: "ready"})
@@ -687,13 +749,6 @@ defmodule BeamWeb.PermissionsReviewHistoryLiveTest do
           agent_rationale: "Expiring approval request"
         })
 
-      past_expiry = DateTime.add(Validations.utc_now_usec(), -30, :second)
-
-      Repo.update_all(
-        from(d in PendingDecision, where: d.id == ^decision.id),
-        set: [expires_at: past_expiry]
-      )
-
       {:ok, view, _html} = live(conn, "/runs/#{run.id}/permissions")
 
       assert has_element?(
@@ -701,14 +756,23 @@ defmodule BeamWeb.PermissionsReviewHistoryLiveTest do
                "#countdown-#{decision.id}[phx-hook='CountdownTimer'][data-expired-event='decision_expired']"
              )
 
-      assert has_element?(view, "#fetch-once-#{decision.id}[disabled]")
-      assert has_element?(view, "#deny-#{decision.id}[disabled]")
-      assert has_element?(view, "#attach-snapshot-expired-#{decision.id}")
+      # Open #pending-bindings-<id> details and verify typing a note does NOT collapse it
+      open_bindings_html =
+        view |> element("#pending-bindings-summary-#{decision.id}") |> render_click()
+
+      assert open_bindings_html =~ ~r/<details[^>]*id="pending-bindings-#{decision.id}"[^>]*open/
+
+      after_note_html =
+        view
+        |> form("#decision-note-form-#{decision.id}", %{
+          "decision_note" => "Inspecting full digests"
+        })
+        |> render_change()
+
+      assert after_note_html =~ ~r/<details[^>]*id="pending-bindings-#{decision.id}"[^>]*open/
 
       # Open snapshot panel and type values (synced via phx-change)
-      view
-      |> element("#attach-snapshot-expired-#{decision.id}")
-      |> render_click()
+      render_click(view, "open_snapshot_form", %{"run_id" => run.id, "decision_id" => decision.id})
 
       assert has_element?(view, "#attach-snapshot-panel[phx-hook='ScrollIntoView']")
       assert has_element?(view, "#snapshot-name.beam-field")
@@ -725,7 +789,14 @@ defmodule BeamWeb.PermissionsReviewHistoryLiveTest do
       })
       |> render_change()
 
-      # Trigger client CountdownTimer expiry event -> expires stale decision in DB ONCE without wiping snapshot inputs
+      # Advance decision past expiry after mount, then trigger CountdownTimer decision_expired
+      past_expiry = DateTime.add(Validations.utc_now_usec(), -30, :second)
+
+      Repo.update_all(
+        from(d in PendingDecision, where: d.id == ^decision.id),
+        set: [expires_at: past_expiry]
+      )
+
       html_after_expiry = render_click(view, "decision_expired", %{"id" => decision.id})
 
       assert Repo.get!(PendingDecision, decision.id).status == "expired"
@@ -734,9 +805,32 @@ defmodule BeamWeb.PermissionsReviewHistoryLiveTest do
       assert html_after_expiry =~ ~s(value="preserved_snapshot")
       assert html_after_expiry =~ ~s(value="/snapshots/preserved.json")
       assert html_after_expiry =~ ~s(value="Do not wipe on live update")
+
+      # Verify decision_expired enforces Auth.authorize! after token rotation (0 DB mutation)
+      {:ok, decision2} =
+        Approvals.create_request(%{
+          run_id: run.id,
+          decision_kind: "scope_expansion",
+          agent_rationale: "Rotate token before expiry event"
+        })
+
+      {:ok, auth_view, _} = live(conn, "/runs/#{run.id}/permissions")
+
+      Repo.update_all(
+        from(d in PendingDecision, where: d.id == ^decision2.id),
+        set: [expires_at: past_expiry]
+      )
+
+      {:ok, _} = LocalSession.rotate_token()
+
+      assert {:error, {:redirect, %{to: "/unlock", flash: flash_token}}} =
+               render_click(auth_view, "decision_expired", %{"id" => decision2.id})
+
+      assert is_binary(flash_token)
+      assert Repo.get!(PendingDecision, decision2.id).status == "pending"
     end
 
-    test "non-fetch pending decision hides fetch-only rows, labels nil worker_profile as Orchestrator / Policy, and records optional decision_note",
+    test "non-fetch pending decision hides fetch-only rows, labels nil worker_profile as Orchestrator / Policy, and submits decision_note directly without debounce loss",
          %{conn: conn} do
       %{run: run} = seed_project_and_run()
 
@@ -754,18 +848,18 @@ defmodule BeamWeb.PermissionsReviewHistoryLiveTest do
       refute html =~ "What the test receives"
       assert has_element?(view, "#decision-note-#{decision.id}.beam-field")
 
-      view
-      |> form("#decision-note-form-#{decision.id}", %{
-        "decision_note" => "Approved narrowed scope for billing"
-      })
-      |> render_change()
-
+      # Submit decision_note directly via form submitter WITHOUT prior render_change (proves zero debounce drop!)
       html_after =
         view
-        |> element("#approve-once-#{decision.id}")
-        |> render_click()
+        |> form("#decision-note-form-#{decision.id}", %{
+          "decision_note" => "Approved narrowed scope for billing"
+        })
+        |> put_submitter("#approve-once-#{decision.id}")
+        |> render_submit()
 
-      assert Repo.get!(PendingDecision, decision.id).decision_note == "Approved narrowed scope for billing"
+      assert Repo.get!(PendingDecision, decision.id).decision_note ==
+               "Approved narrowed scope for billing"
+
       assert html_after =~ "Approved narrowed scope for billing"
     end
   end
@@ -799,7 +893,9 @@ defmodule BeamWeb.PermissionsReviewHistoryLiveTest do
         )
 
       {:ok, _} =
-        CLI.run_in_repo(fixture.work_path, ["push", "origin", fixture.default_branch], read_only: false)
+        CLI.run_in_repo(fixture.work_path, ["push", "origin", fixture.default_branch],
+          read_only: false
+        )
 
       {:ok, ^mirror_path} = Mirror.ensure_mirror(fixture.bare_path, mirror_path)
 
@@ -829,8 +925,19 @@ defmodule BeamWeb.PermissionsReviewHistoryLiveTest do
 
       {:ok, _} = Mirror.init_run_branch(mirror_path, run.id, cand_sha)
 
-      repro_task = insert_task!(run, rev, %{kind: "reproduce", check_name: "pricing_reproducer", status: "completed", finding_status: "accepted_confirmed"})
-      repro_att = insert_attempt!(run, repro_task, %{base_commit_sha: fixture.base_sha, result_commit_sha: fixture.base_sha})
+      repro_task =
+        insert_task!(run, rev, %{
+          kind: "reproduce",
+          check_name: "pricing_reproducer",
+          status: "completed",
+          finding_status: "accepted_confirmed"
+        })
+
+      repro_att =
+        insert_attempt!(run, repro_task, %{
+          base_commit_sha: fixture.base_sha,
+          result_commit_sha: fixture.base_sha
+        })
 
       _baseline_ev =
         insert_evidence!(project, run, repro_task, repro_att, %{
@@ -839,13 +946,31 @@ defmodule BeamWeb.PermissionsReviewHistoryLiveTest do
           commit_sha: fixture.base_sha,
           assertions_passed: false,
           summary_redacted: "FAIL: expected 900, got 899",
-          structured_payload_json: Jason.encode!(%{"check_name" => "pricing_reproducer", "passed" => false})
+          structured_payload_json:
+            Jason.encode!(%{"check_name" => "pricing_reproducer", "passed" => false})
         })
 
-      _edit_task = insert_task!(run, rev, %{kind: "edit", write_paths_json: ["lib/pricing.ex"], status: "completed", finding_status: "accepted_confirmed"})
+      _edit_task =
+        insert_task!(run, rev, %{
+          kind: "edit",
+          write_paths_json: ["lib/pricing.ex"],
+          status: "completed",
+          finding_status: "accepted_confirmed"
+        })
 
-      verify_task = insert_task!(run, rev, %{kind: "verify", check_name: "pricing_reproducer", status: "completed", finding_status: "accepted_confirmed"})
-      verify_att = insert_attempt!(run, verify_task, %{base_commit_sha: cand_sha, result_commit_sha: cand_sha})
+      verify_task =
+        insert_task!(run, rev, %{
+          kind: "verify",
+          check_name: "pricing_reproducer",
+          status: "completed",
+          finding_status: "accepted_confirmed"
+        })
+
+      verify_att =
+        insert_attempt!(run, verify_task, %{
+          base_commit_sha: cand_sha,
+          result_commit_sha: cand_sha
+        })
 
       cand_ev =
         insert_evidence!(project, run, verify_task, verify_att, %{
@@ -854,7 +979,8 @@ defmodule BeamWeb.PermissionsReviewHistoryLiveTest do
           commit_sha: cand_sha,
           assertions_passed: true,
           summary_redacted: "PASS: apply_discount(1000, 10) == 900",
-          structured_payload_json: Jason.encode!(%{"check_name" => "pricing_reproducer", "passed" => true})
+          structured_payload_json:
+            Jason.encode!(%{"check_name" => "pricing_reproducer", "passed" => true})
         })
 
       {:ok, view, html} = live(conn, "/runs/#{run.id}/review")
@@ -894,9 +1020,10 @@ defmodule BeamWeb.PermissionsReviewHistoryLiveTest do
       assert FakeProvider.create_pr_count() == 0
     end
 
-    test "read_only_mode = true renders Read-only PR Review banner and disables/rejects publish", %{
-      conn: conn
-    } do
+    test "read_only_mode = true renders Read-only PR Review banner and disables/rejects publish",
+         %{
+           conn: conn
+         } do
       %{run: run} =
         seed_project_and_run(
           mode: "pr_review",
@@ -932,9 +1059,15 @@ defmodule BeamWeb.PermissionsReviewHistoryLiveTest do
       %{project: project, run: run, plan_rev: rev} =
         seed_project_and_run(pr_automation_reaches_prod: "unknown")
 
-      verify_task = insert_task!(run, rev, %{kind: "verify", status: "completed", finding_status: "accepted_confirmed"})
+      verify_task =
+        insert_task!(run, rev, %{
+          kind: "verify",
+          status: "completed",
+          finding_status: "accepted_confirmed"
+        })
+
       verify_att = insert_attempt!(run, verify_task)
-      _ev = insert_evidence!(project, run, verify_task, verify_att, %{})
+      ev = insert_evidence!(project, run, verify_task, verify_att, %{})
 
       {:ok, view, html} = live(conn, "/runs/#{run.id}/review")
 
@@ -949,22 +1082,26 @@ defmodule BeamWeb.PermissionsReviewHistoryLiveTest do
         render_click(view, "confirm_publish_draft_pr", %{
           "run_id" => run.id,
           "candidate_commit_sha" => run.candidate_commit_sha,
+          "composite_binding_digest" => ev.composite_binding_digest,
           "target_branch" => "beam/safe-test",
           "request_id" => "forged-safety-#{Validations.uuid7()}"
         })
 
-      assert forged_html =~ "Remote push blocked"
+      assert forged_html =~ "Remote push blocked by safety policy"
       assert FakeProvider.push_count() == 0
       assert FakeProvider.create_pr_count() == 0
 
-      # Local branch delivery works with 0 remote pushes
+      # Local branch delivery works directly from #publish-draft-pr-form with live edited branch (zero debounce loss)
       local_html =
         view
-        |> element("#deliver-local-branch-btn")
-        |> render_click()
+        |> form("#publish-draft-pr-form", %{
+          "target_branch" => "beam/custom-local-delivery"
+        })
+        |> put_submitter("#deliver-local-branch-btn")
+        |> render_submit()
 
       assert local_html =~ "Delivered verified candidate"
-      assert local_html =~ "refs/heads/beam/"
+      assert local_html =~ "refs/heads/beam/custom-local-delivery"
       assert has_element?(view, "#local-branch-delivered-banner")
       assert FakeProvider.push_count() == 0
     end
@@ -984,7 +1121,8 @@ defmodule BeamWeb.PermissionsReviewHistoryLiveTest do
 
       for {decision_id, purpose, status, sha} <- [
             {"opus-strategy-1", "strategy", "spent", run.base_commit_sha},
-            {"opus-final-review-1", "final_review", "expired_candidate_changed", run.head_commit_sha}
+            {"opus-final-review-1", "final_review", "expired_candidate_changed",
+             run.head_commit_sha}
           ] do
         %BudgetReservation{}
         |> BudgetReservation.changeset(%{
@@ -1007,7 +1145,13 @@ defmodule BeamWeb.PermissionsReviewHistoryLiveTest do
         |> Repo.insert!()
       end
 
-      verify_task = insert_task!(run, rev, %{kind: "verify", status: "completed", finding_status: "accepted_confirmed"})
+      verify_task =
+        insert_task!(run, rev, %{
+          kind: "verify",
+          status: "completed",
+          finding_status: "accepted_confirmed"
+        })
+
       verify_att = insert_attempt!(run, verify_task)
       ev = insert_evidence!(project, run, verify_task, verify_att, %{})
 
@@ -1034,21 +1178,35 @@ defmodule BeamWeb.PermissionsReviewHistoryLiveTest do
 
       after_human_html =
         view
-        |> form("#human-critical-review-form", %{"note" => "Reviewed diff, checks, and risk citations"})
+        |> form("#human-critical-review-form", %{
+          "note" => "Reviewed diff, checks, and risk citations"
+        })
         |> render_submit()
 
       assert after_human_html =~ "Recorded human Critical review approval"
-      assert Repo.get!(Run, run.id).human_critical_review_candidate_sha == run.candidate_commit_sha
+
+      assert Repo.get!(Run, run.id).human_critical_review_candidate_sha ==
+               run.candidate_commit_sha
+
       refute has_element?(view, "#open-publish-modal-btn[disabled]")
 
       # Open confirmation modal and verify immutable bindings, FocusModal hook, and PR title
       modal_html =
         view
-        |> element("#open-publish-modal-btn")
-        |> render_click()
+        |> form("#publish-draft-pr-form")
+        |> put_submitter("#open-publish-modal-btn")
+        |> render_submit()
 
-      assert has_element?(view, "#publish-pr-modal[phx-hook='FocusModal'][data-close-event='close_publish_modal']")
-      assert has_element?(view, "#publish-pr-modal-close-btn[data-modal-close][aria-label='Close modal']")
+      assert has_element?(
+               view,
+               "#publish-pr-modal[phx-hook='FocusModal'][data-close-event='close_publish_modal']"
+             )
+
+      assert has_element?(
+               view,
+               "#publish-pr-modal-close-btn[data-modal-close][aria-label='Close modal']"
+             )
+
       assert has_element?(view, "#publish-pr-modal-backdrop[phx-click='close_publish_modal']")
       assert has_element?(view, "#publish-pr-modal-pr-title")
       assert modal_html =~ run.id
@@ -1095,7 +1253,13 @@ defmodule BeamWeb.PermissionsReviewHistoryLiveTest do
       %{project: project, run: run, plan_rev: rev} =
         seed_project_and_run(pr_automation_reaches_prod: "no")
 
-      verify_task = insert_task!(run, rev, %{kind: "verify", status: "completed", finding_status: "accepted_confirmed"})
+      verify_task =
+        insert_task!(run, rev, %{
+          kind: "verify",
+          status: "completed",
+          finding_status: "accepted_confirmed"
+        })
+
       verify_att = insert_attempt!(run, verify_task)
       _ev = insert_evidence!(project, run, verify_task, verify_att, %{})
 
@@ -1117,11 +1281,15 @@ defmodule BeamWeb.PermissionsReviewHistoryLiveTest do
       assert has_element?(view, "#publish-pr-modal[phx-hook='FocusModal']")
       assert modal_html =~ "Fix checkout discount off-by-one"
 
-      # Backdrop click closes modal cleanly, then re-open via button
+      # Backdrop click closes modal cleanly, then re-open via form submitter
       view |> element("#publish-pr-modal-backdrop") |> render_click()
       refute has_element?(view, "#publish-pr-modal")
 
-      view |> element("#open-publish-modal-btn") |> render_click()
+      view
+      |> form("#publish-draft-pr-form")
+      |> put_submitter("#open-publish-modal-btn")
+      |> render_submit()
+
       assert has_element?(view, "#publish-pr-modal")
 
       # Confirm Draft PR publication on current candidate
@@ -1148,7 +1316,10 @@ defmodule BeamWeb.PermissionsReviewHistoryLiveTest do
       drifted_html = render(view)
       assert has_element?(view, "#review-gate-alert-banner[role='alert']")
       assert has_element?(view, "#review-gate-alert-banner a[href='#publish-gates-section']")
-      assert drifted_html =~ "Outdated — published for older commit #{String.slice(@cand_sha, 0, 7)}"
+
+      assert drifted_html =~
+               "Outdated — published for older commit #{String.slice(@cand_sha, 0, 7)}"
+
       assert has_element?(view, "#publish-target-branch[value='']")
       assert has_element?(view, "#publish-pr-title[value='']")
     end
@@ -1157,7 +1328,14 @@ defmodule BeamWeb.PermissionsReviewHistoryLiveTest do
          %{conn: conn} do
       # Case 1: Writable run with changed files and ZERO write reservations -> :warn / Unreserved
       %{project: project1, run: run1, plan_rev: rev1} = seed_project_and_run()
-      diff_task1 = insert_task!(run1, rev1, %{kind: "investigate", status: "completed", finding_status: "accepted_confirmed"})
+
+      diff_task1 =
+        insert_task!(run1, rev1, %{
+          kind: "investigate",
+          status: "completed",
+          finding_status: "accepted_confirmed"
+        })
+
       diff_att1 = insert_attempt!(run1, diff_task1)
 
       _diff_ev1 =
@@ -1188,7 +1366,13 @@ defmodule BeamWeb.PermissionsReviewHistoryLiveTest do
           finding_status: "accepted_confirmed"
         })
 
-      diff_task2 = insert_task!(run2, rev2, %{kind: "investigate", status: "completed", finding_status: "accepted_confirmed"})
+      diff_task2 =
+        insert_task!(run2, rev2, %{
+          kind: "investigate",
+          status: "completed",
+          finding_status: "accepted_confirmed"
+        })
+
       diff_att2 = insert_attempt!(run2, diff_task2)
 
       _diff_ev2 =
@@ -1212,6 +1396,110 @@ defmodule BeamWeb.PermissionsReviewHistoryLiveTest do
       assert html2 =~ "All changed files within reserved write paths"
       assert html2 =~ "Reserved"
       refute html2 =~ "Out of bounds"
+    end
+
+    test "Critical read-only PR review satisfies Gate 3 on human sign-off, rejects nil digest on publish, and blocks unsafe PR URLs",
+         %{conn: conn} do
+      # 1. Critical read-only PR review satisfies Gate 3 against head_commit_sha
+      %{run: ro_run} =
+        seed_project_and_run(
+          mode: "pr_review",
+          read_only_mode: true,
+          risk_category: "critical",
+          opus_turn_allowance: 1,
+          opus_turns_spent: 1,
+          opus_final_review_required: true,
+          candidate_commit_sha: nil,
+          head_commit_sha: @head_sha,
+          pr_ref: "PR #501"
+        )
+
+      {:ok, ro_view, ro_html} = live(conn, "/runs/#{ro_run.id}/review")
+      assert has_element?(ro_view, "#critical-review-controls")
+      assert ro_html =~ "Required"
+
+      signed_html =
+        ro_view
+        |> form("#human-critical-review-form", %{"note" => "Audited read-only critical PR diff"})
+        |> render_submit()
+
+      assert signed_html =~ "Recorded human Critical review approval"
+      assert signed_html =~ "Satisfied"
+
+      assert signed_html =~
+               "Human Critical review recorded for exact commit #{String.slice(@head_sha, 0, 7)}"
+
+      refute has_element?(ro_view, "#critical-review-controls")
+      assert has_element?(ro_view, "#open-publish-modal-btn[disabled]")
+
+      # 2. Writable run: nil/blank composite_binding_digest is rejected when live_digest is present,
+      #    and unsafe @published_pr.url is NOT rendered as <a href=...>
+      %{project: project, run: w_run, plan_rev: rev} =
+        seed_project_and_run(pr_automation_reaches_prod: "no")
+
+      verify_task =
+        insert_task!(w_run, rev, %{
+          kind: "verify",
+          status: "completed",
+          finding_status: "accepted_confirmed"
+        })
+
+      verify_att = insert_attempt!(w_run, verify_task)
+      _ev = insert_evidence!(project, w_run, verify_task, verify_att, %{})
+
+      {:ok, w_view, _} = live(conn, "/runs/#{w_run.id}/review")
+
+      nil_digest_html =
+        render_click(w_view, "confirm_publish_draft_pr", %{
+          "run_id" => w_run.id,
+          "candidate_commit_sha" => w_run.candidate_commit_sha,
+          "target_branch" => "beam/missing-digest",
+          "request_id" => "nil-digest-#{Validations.uuid7()}"
+        })
+
+      assert nil_digest_html =~ "composite binding digest is missing or drifted"
+      assert FakeProvider.push_count() == 0
+      assert FakeProvider.create_pr_count() == 0
+
+      # Seed an ExternalAction with an unsafe javascript: PR URL -> must render as <code>, NEVER <a href>
+      now = Validations.utc_now_usec()
+
+      {:ok, pub_decision} =
+        Approvals.create_request(%{
+          run_id: w_run.id,
+          decision_kind: "git_publish_pr",
+          agent_rationale: "Seed publish decision for unsafe PR URL rendering test"
+        })
+
+      %ExternalAction{}
+      |> ExternalAction.changeset(%{
+        id: Validations.uuid7(),
+        run_id: w_run.id,
+        pending_decision_id: pub_decision.id,
+        action_kind: "git_create_pr",
+        idempotency_key: Validations.sha256_hex("unsafe-pr-url-test"),
+        provider_name: "fake_provider",
+        candidate_commit_sha: w_run.candidate_commit_sha,
+        status: "succeeded",
+        external_ref: "javascript:alert(1)",
+        target_params_json:
+          Jason.encode!(%{
+            "pr_id" => "pr-unsafe-1",
+            "pr_number" => 999,
+            "pr_url" => "javascript:alert(1)",
+            "head_branch" => "beam/unsafe-url",
+            "base_branch" => "main",
+            "head_sha" => w_run.candidate_commit_sha
+          }),
+        dispatched_at: now,
+        completed_at: now
+      })
+      |> Repo.insert!()
+
+      {:ok, unsafe_view, unsafe_html} = live(conn, "/runs/#{w_run.id}/review")
+      assert has_element?(unsafe_view, "code#published-pr-link")
+      refute has_element?(unsafe_view, "a#published-pr-link")
+      refute unsafe_html =~ ~s|href="javascript:alert(1)"|
     end
   end
 
@@ -1256,7 +1544,12 @@ defmodule BeamWeb.PermissionsReviewHistoryLiveTest do
 
       # Filter by project_id
       view
-      |> form("#history-filter-form", %{"project_id" => proj_alpha.id, "query" => "", "risk_category" => "", "status" => ""})
+      |> form("#history-filter-form", %{
+        "project_id" => proj_alpha.id,
+        "query" => "",
+        "risk_category" => "",
+        "status" => ""
+      })
       |> render_change()
 
       assert has_element?(view, "#history-run-row-#{run1.id}")
@@ -1264,7 +1557,12 @@ defmodule BeamWeb.PermissionsReviewHistoryLiveTest do
 
       # Filter by status = failed
       view
-      |> form("#history-filter-form", %{"project_id" => "", "query" => "", "risk_category" => "", "status" => "failed"})
+      |> form("#history-filter-form", %{
+        "project_id" => "",
+        "query" => "",
+        "risk_category" => "",
+        "status" => "failed"
+      })
       |> render_change()
 
       refute has_element?(view, "#history-run-row-#{run1.id}")
@@ -1272,7 +1570,12 @@ defmodule BeamWeb.PermissionsReviewHistoryLiveTest do
 
       # Filter by risk = critical and query = PR #101
       view
-      |> form("#history-filter-form", %{"project_id" => "", "query" => "PR #101", "risk_category" => "critical", "status" => ""})
+      |> form("#history-filter-form", %{
+        "project_id" => "",
+        "query" => "PR #101",
+        "risk_category" => "critical",
+        "status" => ""
+      })
       |> render_change()
 
       assert has_element?(view, "#history-run-row-#{run1.id}")
@@ -1280,7 +1583,12 @@ defmodule BeamWeb.PermissionsReviewHistoryLiveTest do
 
       # Filter by project_beta + reset
       view
-      |> form("#history-filter-form", %{"project_id" => proj_beta.id, "query" => "invoice", "risk_category" => "routine", "status" => ""})
+      |> form("#history-filter-form", %{
+        "project_id" => proj_beta.id,
+        "query" => "invoice",
+        "risk_category" => "routine",
+        "status" => ""
+      })
       |> render_change()
 
       assert has_element?(view, "#history-run-row-#{run2.id}")
@@ -1312,7 +1620,14 @@ defmodule BeamWeb.PermissionsReviewHistoryLiveTest do
           completed_at: now
         )
 
-      verify_task = insert_task!(hist_run, rev, %{kind: "verify", check_name: "pricing_check", status: "completed", finding_status: "accepted_confirmed"})
+      verify_task =
+        insert_task!(hist_run, rev, %{
+          kind: "verify",
+          check_name: "pricing_check",
+          status: "completed",
+          finding_status: "accepted_confirmed"
+        })
+
       verify_att = insert_attempt!(hist_run, verify_task)
 
       ev =
@@ -1373,10 +1688,8 @@ defmodule BeamWeb.PermissionsReviewHistoryLiveTest do
       assert has_element?(view_after, "#rerun-launched-banner")
       assert rerun_html =~ "New verification run launched"
 
-      # Stop any RunServer/WorkerServer started for the rerun before final DB assertions
-      stop_all_supervised_runs_and_workers()
-
-      # Assert a brand-new run was created with the rerun verify task & snapshot input
+      # Leave teardown to on_exit. Killing a worker holding the shared SQLite
+      # connection here invalidates the sandbox before these assertions run.
       all_runs = Runs.list_runs(project_id: project.id)
       assert length(all_runs) == 2
 
@@ -1384,6 +1697,14 @@ defmodule BeamWeb.PermissionsReviewHistoryLiveTest do
       assert new_run != nil
       assert new_run.goal =~ "pricing_check"
       assert new_run.data_sources_json =~ "pricing_snapshot_v2"
+
+      new_sources = Jason.decode!(new_run.data_sources_json)
+
+      assert Enum.any?(new_sources, fn s ->
+               s["name"] == "pricing_snapshot_v2" and
+                 s["host_path"] == "/snapshots/pricing_v2.json" and
+                 s["path"] == "/snapshots/pricing_v2.json"
+             end)
 
       new_tasks = Repo.all(from t in Task, where: t.run_id == ^new_run.id)
       assert [%{kind: "verify", check_name: "pricing_check"}] = new_tasks
@@ -1543,6 +1864,54 @@ defmodule BeamWeb.PermissionsReviewHistoryLiveTest do
       # Historical archive header badges remain 1 Applicable / 0 Invalidated
       assert preview_html =~ "1 Applicable"
       assert preview_html =~ "0 Invalidated"
+    end
+
+    test "SQL search escapes LIKE wildcards accurately and :show ignores unrelated run_summary_updated broadcasts",
+         %{conn: conn} do
+      now = Validations.utc_now_usec()
+
+      %{run: run_pct} =
+        seed_project_and_run(
+          project_name: "like-escape-proj",
+          goal: "Fix 100% discount_rate edge case",
+          status: "completed",
+          completed_at: now
+        )
+
+      %{run: run_other} =
+        seed_project_and_run(
+          project_name: "ordinary-proj",
+          goal: "Fix regular checkout rounding",
+          status: "completed",
+          completed_at: now
+        )
+
+      {:ok, index_view, _} = live(conn, "/history")
+
+      # Literal "%" in query must ONLY match run_pct (not act as an unescaped SQL wildcard matching run_other!)
+      index_view
+      |> form("#history-filter-form", %{
+        "project_id" => "",
+        "query" => "100%",
+        "risk_category" => "",
+        "status" => ""
+      })
+      |> render_change()
+
+      assert has_element?(index_view, "#history-run-row-#{run_pct.id}")
+      refute has_element?(index_view, "#history-run-row-#{run_other.id}")
+
+      # On :show for run_pct, receiving an unrelated :run_summary_updated stays stable on run_pct
+      {:ok, show_view, _} = live(conn, "/history/#{run_pct.id}")
+
+      send(
+        show_view.pid,
+        {:run_summary_updated, %{run_id: run_other.id, seq: 99, event_type: "run_completed"}}
+      )
+
+      show_html = render(show_view)
+      assert show_html =~ "Fix 100% discount_rate edge case"
+      refute show_html =~ "Fix regular checkout rounding"
     end
   end
 end

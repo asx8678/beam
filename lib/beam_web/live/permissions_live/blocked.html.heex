@@ -1,0 +1,126 @@
+<%!-- Section 2: Blocked Actions (Policy Prohibited — ZERO Override Button) --%>
+<section id="blocked-actions-section" class="space-y-4">
+  <div class="flex flex-wrap items-center justify-between gap-2">
+    <div>
+      <h2 class="text-base font-semibold text-slate-950">
+        Blocked Actions (Policy Prohibited)
+      </h2>
+      <p class="text-xs text-slate-600">
+        Project and host rules cannot be overridden.
+      </p>
+    </div>
+    <.status_badge tone={if(@blocked_decisions == [], do: :neutral, else: :danger)}>
+      {length(@blocked_decisions)} blocked
+    </.status_badge>
+  </div>
+
+  <%= if @blocked_decisions == [] do %>
+    <p class="record-empty">No policy-blocked actions recorded.</p>
+  <% else %>
+    <div class="space-y-3">
+      <%= for decision <- @blocked_decisions do %>
+        <% policy_rule = policy_rule_for(decision) %>
+        <% explanation = blocked_explanation(decision) %>
+        <div
+          id={"blocked-decision-#{decision.id}"}
+          data-blocked-no-override="true"
+          data-policy-rule={policy_rule}
+        >
+          <.card class="border-rose-200 bg-rose-50/20">
+            <:header>
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <div class="flex flex-wrap items-center gap-2">
+                  <h3 class="text-sm font-semibold text-rose-950">
+                    Policy Rule: <span class="font-mono">{policy_rule}</span>
+                  </h3>
+                  <.status_badge tone={:danger}>Blocked · No Override</.status_badge>
+                </div>
+                <span class="font-mono text-xs text-slate-600">
+                  <.link
+                    navigate={"/runs/#{decision.run_id}"}
+                    class="underline hover:text-slate-950"
+                  >
+                    Run {short_id(decision.run_id)}
+                  </.link>
+                  · Policy v{decision.policy_version}
+                </span>
+              </div>
+            </:header>
+
+            <div class="space-y-3 text-sm">
+              <div>
+                <span class="text-xs font-semibold uppercase tracking-wide text-rose-900">
+                  Explanation
+                </span>
+                <p class="mt-1 break-words text-slate-900">{explanation}</p>
+              </div>
+
+              <div class="rounded-md border border-slate-200 bg-white p-3">
+                <span class="text-xs font-semibold uppercase tracking-wide text-slate-700">
+                  Remediation
+                </span>
+                <p class="mt-1 text-slate-800">
+                  {decision.blocker_remediation ||
+                    "Attach a sanitized local snapshot or adjust project policy in Setup."}
+                </p>
+              </div>
+
+              <div class="flex flex-wrap items-center gap-x-4 gap-y-2 text-xs text-slate-600">
+                <div class="flex flex-wrap items-center gap-1.5">
+                  <span class="font-medium text-slate-600">Base:</span>
+                  <.sha_badge
+                    id={"blocked-base-sha-#{decision.id}"}
+                    sha={decision.base_commit_sha}
+                    show_full={true}
+                  />
+                </div>
+                <div class="flex flex-wrap items-center gap-1.5">
+                  <span class="font-medium text-slate-600">Candidate:</span>
+                  <.sha_badge
+                    id={"blocked-cand-sha-#{decision.id}"}
+                    sha={decision.candidate_commit_sha}
+                    show_full={true}
+                  />
+                </div>
+              </div>
+
+              <div
+                :if={non_blank(decision.agent_rationale)}
+                class="rounded-md border border-dashed border-slate-300 bg-slate-50 p-2.5 text-xs text-slate-700"
+              >
+                <span class="font-semibold">Agent rationale (unverified): </span>
+                <span class="whitespace-pre-wrap break-all">{decision.agent_rationale}</span>
+              </div>
+
+              <%!-- Non-Override Remediation Controls Only (ZERO Override Buttons) --%>
+              <div class="flex flex-wrap items-center gap-2 border-t border-rose-200/70 pt-3">
+                <.button
+                  id={"blocked-attach-snapshot-#{decision.id}"}
+                  variant={:secondary}
+                  phx-click="open_snapshot_form"
+                  phx-value-run_id={decision.run_id}
+                  phx-value-decision_id={decision.id}
+                  class="px-2.5 py-1.5 text-xs"
+                >
+                  Attach approved local snapshot
+                </.button>
+                <.link
+                  navigate={"/runs/#{decision.run_id}"}
+                  class="inline-flex items-center rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-800 hover:bg-slate-50"
+                >
+                  Inspect Run
+                </.link>
+                <.link
+                  navigate={~p"/setup"}
+                  class="inline-flex items-center rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-800 hover:bg-slate-50"
+                >
+                  Review Policy in Setup
+                </.link>
+              </div>
+            </div>
+          </.card>
+        </div>
+      <% end %>
+    </div>
+  <% end %>
+</section>

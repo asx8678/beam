@@ -224,8 +224,12 @@ defmodule Beam.Schemas.Validations do
     end)
   end
 
+  @forbidden_git_segments MapSet.new([".git", ".gitmodules", ".gitattributes"])
+
   @doc """
   Normalizes a relative POSIX path for `task_write_reservations.path_norm`.
+  Strips all `"."` segments, rejects `".."` segments, and rejects `.git`,
+  `.gitmodules`, and `.gitattributes` case-insensitively at any path segment.
   Returns `{:ok, normalized}` or `{:error, reason}`.
   """
   @spec normalize_posix_path(String.t()) :: {:ok, String.t()} | {:error, atom()}
@@ -242,22 +246,25 @@ defmodule Beam.Schemas.Validations do
       String.starts_with?(trimmed, "/") ->
         {:error, :absolute_path_not_allowed}
 
-      String.contains?(trimmed, "..") ->
-        {:error, :parent_traversal_not_allowed}
-
       true ->
-        collapsed =
-          trimmed
-          |> String.replace(~r{/+}, "/")
-          |> String.replace(~r{\A(?:\./)+}, "")
-          |> String.trim_trailing("/")
+        segments = String.split(trimmed, "/", trim: true)
 
-        normalized = if collapsed in ["", "."], do: ".", else: collapsed
+        cond do
+          Enum.any?(segments, &(&1 == "..")) or String.contains?(trimmed, "..") ->
+            {:error, :parent_traversal_not_allowed}
 
-        if String.contains?(normalized, "..") or String.starts_with?(normalized, "/") do
-          {:error, :invalid_normalized_path}
-        else
-          {:ok, normalized}
+          Enum.any?(segments, &git_control_segment?/1) ->
+            {:error, :git_control_path_not_allowed}
+
+          true ->
+            cleaned = Enum.reject(segments, &(&1 == "."))
+            normalized = if cleaned == [], do: ".", else: Enum.join(cleaned, "/")
+
+            if String.contains?(normalized, "..") or String.starts_with?(normalized, "/") do
+              {:error, :invalid_normalized_path}
+            else
+              {:ok, normalized}
+            end
         end
     end
   end
@@ -265,26 +272,53 @@ defmodule Beam.Schemas.Validations do
   def normalize_posix_path(_), do: {:error, :not_a_string}
 
   @doc """
-  Validates a normalized relative POSIX path matching SQLite's `path_norm` CHECK.
+  Returns `true` if any path segment is `.git`, `.gitmodules`, or
+  `.gitattributes` (case-insensitive).
+  """
+  @spec git_control_path?(String.t()) :: boolean()
+  def git_control_path?(path) when is_binary(path) do
+    path
+    |> String.split(~r{[/\\]}, trim: true)
+    |> Enum.any?(&git_control_segment?/1)
+  end
+
+  def git_control_path?(_), do: false
+
+  defp git_control_segment?(seg) when is_binary(seg) do
+    MapSet.member?(@forbidden_git_segments, String.downcase(seg))
+  end
+
+  @doc """
+  Validates a normalized relative POSIX path matching SQLite's `path_norm` CHECK
+  and rejecting unnormalized `.` segments and Git control paths.
   """
   @spec validate_posix_rel_path(Ecto.Changeset.t(), atom()) :: Ecto.Changeset.t()
   def validate_posix_rel_path(changeset, field) do
     validate_change(changeset, field, fn ^field, value ->
-      cond do
-        not is_binary(value) or value == "" ->
+      case normalize_posix_path(value) do
+        {:ok, ^value} ->
+          []
+
+        {:ok, _other} ->
+          [
+            {field,
+             "must be a normalized relative POSIX path without redundant '.' or '/' segments"}
+          ]
+
+        {:error, :empty_path} ->
           [{field, "must be a non-empty relative POSIX path"}]
 
-        String.starts_with?(value, "/") ->
+        {:error, :absolute_path_not_allowed} ->
           [{field, "must not start with '/'"}]
 
-        String.contains?(value, "..") ->
+        {:error, :parent_traversal_not_allowed} ->
           [{field, "must not contain '..'"}]
 
-        String.contains?(value, "\0") or String.contains?(value, "\\") ->
-          [{field, "contains disallowed path characters"}]
+        {:error, :git_control_path_not_allowed} ->
+          [{field, "must not target .git, .gitmodules, or .gitattributes"}]
 
-        true ->
-          []
+        {:error, _} ->
+          [{field, "contains disallowed path characters"}]
       end
     end)
   end

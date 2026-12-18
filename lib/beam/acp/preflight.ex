@@ -62,6 +62,7 @@ defmodule Beam.ACP.Preflight do
           executable: nil,
           version: nil,
           protocol_version: nil,
+          auth_status: :unavailable,
           capabilities: nil,
           models: [],
           efforts: [],
@@ -83,16 +84,19 @@ defmodule Beam.ACP.Preflight do
   defp probe_version(exe, opts) do
     version_args = Keyword.get(opts, :version_args, ["--version"])
 
-    # Use sanitized environment (no project/connector/operator secrets)
-    env = [{"NO_COLOR", "1"}, {"GIT_TERMINAL_PROMPT", "0"}]
+    # Explicitly unset all parent secrets/proxies/git-config overrides via {key, nil}
+    env = KiroPort.scrubbed_cmd_env([{"NO_COLOR", "1"}, {"GIT_TERMINAL_PROMPT", "0"}])
 
     try do
       case System.cmd(exe, version_args, env: env, stderr_to_stdout: true) do
         {output, 0} ->
-          {:ok, output |> String.trim() |> Redactor.redact_and_truncate(512) |> Map.fetch!(:content)}
+          {:ok,
+           output |> String.trim() |> Redactor.redact_and_truncate(512) |> Map.fetch!(:content)}
 
         {output, code} ->
-          msg = output |> String.trim() |> Redactor.redact_and_truncate(512) |> Map.fetch!(:content)
+          msg =
+            output |> String.trim() |> Redactor.redact_and_truncate(512) |> Map.fetch!(:content)
+
           {:error, {:exit_status, code, msg}}
       end
     rescue
@@ -121,7 +125,10 @@ defmodule Beam.ACP.Preflight do
       sigterm_grace_ms: 1_000
     }
 
-    case KiroPort.start_session(spec, use_default_supervisor: false, initialize_timeout_ms: timeout_ms) do
+    case KiroPort.start_session(spec,
+           use_default_supervisor: false,
+           initialize_timeout_ms: timeout_ms
+         ) do
       {:ok, pid, %Capabilities{} = caps} ->
         KiroPort.stop_session(pid, :preflight_complete)
 
@@ -130,6 +137,7 @@ defmodule Beam.ACP.Preflight do
           executable: exe,
           version: version || caps.agent_version,
           protocol_version: caps.protocol_version,
+          auth_status: :authenticated,
           capabilities: caps,
           models: caps.available_models,
           efforts: caps.available_efforts,
@@ -141,17 +149,37 @@ defmodule Beam.ACP.Preflight do
         }
 
       {:error, reason} ->
+        redacted_reason =
+          reason
+          |> inspect()
+          |> Redactor.redact_and_truncate(512)
+          |> Map.fetch!(:content)
+
+        auth_status =
+          if String.contains?(String.downcase(redacted_reason), [
+               "unauthenticated",
+               "unauthorized",
+               "not logged in",
+               "login",
+               "sign in",
+               "401"
+             ]) do
+            :unauthenticated
+          else
+            :probe_failed
+          end
+
         %{
           status: :degraded,
           executable: exe,
           version: version,
           protocol_version: nil,
+          auth_status: auth_status,
           capabilities: nil,
           models: [],
           efforts: [],
           effort_config_id: nil,
-          message:
-            "Kiro binary found but ACP session probe failed: #{reason |> inspect() |> Redactor.redact_and_truncate(512) |> Map.fetch!(:content)}"
+          message: "Kiro binary found but ACP session probe failed: #{redacted_reason}"
         }
     end
   end
@@ -162,6 +190,7 @@ defmodule Beam.ACP.Preflight do
       executable: exe,
       version: version,
       protocol_version: nil,
+      auth_status: :unknown_until_session_probe,
       capabilities: nil,
       models: [],
       efforts: [],
@@ -176,6 +205,7 @@ defmodule Beam.ACP.Preflight do
       executable: exe,
       version: nil,
       protocol_version: nil,
+      auth_status: :error,
       capabilities: nil,
       models: [],
       efforts: [],

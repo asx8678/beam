@@ -1,0 +1,140 @@
+<%!-- Section 3: Decision History (Immutable Audit Log) --%>
+<section id="decision-history-section" class="space-y-4">
+  <div class="flex flex-wrap items-center justify-between gap-2">
+    <div>
+      <h2 class="text-base font-semibold text-slate-950">Decision History</h2>
+      <p class="text-xs text-slate-600">
+        Recorded decisions, revision bindings and outcomes.
+      </p>
+    </div>
+    <.status_badge tone={:neutral}>{length(@history_decisions)} recorded</.status_badge>
+  </div>
+
+  <%= if @history_decisions == [] do %>
+    <p class="record-empty">No historical decisions recorded yet.</p>
+  <% else %>
+    <.card class="overflow-hidden">
+      <div class="overflow-x-auto">
+        <table class="min-w-full divide-y divide-slate-200 text-left text-xs">
+          <thead class="bg-slate-50 text-[11px] font-semibold uppercase tracking-wider text-slate-600">
+            <tr>
+              <th scope="col" class="px-3 py-2.5">Decided By / At</th>
+              <th scope="col" class="px-3 py-2.5">Approved Scope</th>
+              <th scope="col" class="px-3 py-2.5">Pinned Full SHAs</th>
+              <th scope="col" class="px-3 py-2.5">Fixture SHA-256</th>
+              <th scope="col" class="px-3 py-2.5">Outcome</th>
+            </tr>
+          </thead>
+          <tbody class="divide-y divide-slate-200 bg-white">
+            <%= for decision <- @history_decisions do %>
+              <% ext_action = Map.get(@external_actions_by_decision_id, decision.id) %>
+              <tr id={"history-decision-#{decision.id}"} class="align-top">
+                <td class="whitespace-nowrap px-3 py-3">
+                  <div class="font-medium text-slate-900">
+                    {decision.decided_by || "system"}
+                  </div>
+                  <div class="mt-0.5 font-mono text-[11px] text-slate-600">
+                    {format_utc(decision.decided_at || decision.updated_at)}
+                  </div>
+                </td>
+
+                <td class="max-w-xs px-3 py-3">
+                  <div class="font-medium text-slate-900">
+                    {decision.decision_kind}
+                    <span :if={decision.check_name} class="font-mono text-slate-600">
+                      · {decision.check_name}
+                    </span>
+                  </div>
+                  <p class="mt-0.5 break-words text-slate-700">{decision.exact_operation}</p>
+                  <div class="mt-1 text-[11px] text-slate-600">
+                    Run
+                    <.link
+                      navigate={"/runs/#{decision.run_id}"}
+                      class="font-mono underline hover:text-slate-950"
+                    >
+                      {short_id(decision.run_id)}
+                    </.link>
+                    · Policy v{decision.policy_version}
+                  </div>
+                </td>
+
+                <td class="px-3 py-3 space-y-1">
+                  <div>
+                    <.sha_badge
+                      id={"history-base-sha-#{decision.id}"}
+                      label="base"
+                      sha={decision.base_commit_sha}
+                    />
+                  </div>
+                  <div>
+                    <.sha_badge
+                      id={"history-cand-sha-#{decision.id}"}
+                      label="cand"
+                      sha={decision.candidate_commit_sha}
+                    />
+                  </div>
+                  <div :if={decision.target_revision_sha}>
+                    <.sha_badge
+                      id={"history-ext-sha-#{decision.id}"}
+                      label="ext"
+                      sha={decision.target_revision_sha}
+                    />
+                  </div>
+                </td>
+
+                <td class="max-w-xs px-3 py-3 font-mono text-[11px] text-slate-700">
+                  <%= if ext_action && ext_action.payload_digest do %>
+                    <.sha_badge
+                      id={"history-fixture-sha-#{decision.id}"}
+                      sha={ext_action.payload_digest}
+                      show_full={true}
+                    />
+                    <div class="mt-1 text-slate-600">
+                      {ext_action.status}
+                      <span :if={ext_action.payload_bytes}>
+                        · {ext_action.payload_bytes} bytes
+                      </span>
+                    </div>
+                  <% else %>
+                    <%= if ext_action do %>
+                      <span class="text-slate-700">{ext_action.status}</span>
+                      <p :if={ext_action.error_summary} class="mt-0.5 break-all text-rose-700">
+                        {ext_action.error_summary}
+                      </p>
+                    <% else %>
+                      <span class="text-slate-600">—</span>
+                    <% end %>
+                  <% end %>
+                </td>
+
+                <td class="px-3 py-3">
+                  <.status_badge tone={history_status_tone(decision.status)}>
+                    {decision.status}
+                  </.status_badge>
+                  <p
+                    :if={non_blank(decision.decision_note)}
+                    class="mt-1 break-words text-slate-700"
+                  >
+                    {decision.decision_note}
+                  </p>
+                  <div :if={decision.status in ["denied", "expired"]} class="mt-2">
+                    <button
+                      id={"history-attach-snapshot-#{decision.id}"}
+                      type="button"
+                      phx-click="open_snapshot_form"
+                      phx-value-run_id={decision.run_id}
+                      phx-value-decision_id={decision.id}
+                      class="rounded border border-slate-300 bg-white px-2 py-1 text-[11px] font-medium text-slate-800 transition-[background-color,transform] duration-150 ease-out hover:bg-slate-50 active:scale-[0.97] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900"
+                    >
+                      Attach approved local snapshot
+                    </button>
+                  </div>
+                </td>
+              </tr>
+            <% end %>
+          </tbody>
+        </table>
+      </div>
+    </.card>
+  <% end %>
+</section>

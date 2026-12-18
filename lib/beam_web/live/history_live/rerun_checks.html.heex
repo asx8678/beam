@@ -1,0 +1,286 @@
+<%!-- Rerun Selected Checks Against Named Inputs Form --%>
+<section id="rerun-checks-section">
+  <.card class="border-slate-300">
+    <:header>
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h2 class="text-sm font-semibold text-slate-950">
+            Rerun Selected Checks Against Named Inputs
+          </h2>
+          <p class="text-xs text-slate-600">
+            Launches a fresh tracked verification run against pinned or newer named snapshots without mutating historical records.
+          </p>
+        </div>
+        <span class="font-mono text-[11px] text-slate-600">
+          request_id: {short_id(@rerun_request_id)}
+        </span>
+      </div>
+    </:header>
+
+    <%= if @registered_checks == [] do %>
+      <p class="text-sm text-slate-600">
+        No registered checks configured on project {@project.name}. Register checks in Setup first.
+      </p>
+    <% else %>
+      <form
+        id="rerun-checks-form"
+        phx-change="update_rerun_form"
+        phx-submit="rerun_checks"
+        class="space-y-4"
+      >
+        <input type="hidden" name="check_names_present" value="1" />
+        <input type="hidden" name="request_id" value={@rerun_request_id} />
+
+        <fieldset class="space-y-2">
+          <legend class="block text-xs font-semibold uppercase tracking-wide text-slate-700">
+            1. Select Registered Checks
+          </legend>
+          <div class="grid gap-2 sm:grid-cols-2">
+            <%= for check <- @registered_checks do %>
+              <% name = check["name"] %>
+              <% checked? = name in @selected_checks %>
+              <label class="flex cursor-pointer items-start gap-2.5 rounded-lg border border-slate-200 bg-slate-50/70 p-3 text-xs hover:bg-slate-50">
+                <input
+                  type="checkbox"
+                  name="check_names[]"
+                  value={name}
+                  checked={checked?}
+                  class="mt-0.5 rounded border-slate-300 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900"
+                />
+                <div class="min-w-0 flex-1">
+                  <div class="font-mono font-semibold text-slate-900">{name}</div>
+                  <div class="mt-0.5 text-slate-600">
+                    profile:
+                    <span class="font-mono">{check["runner_profile"] ||
+                      "ex_sandbox_bwrap_offline"}</span>
+                  </div>
+                </div>
+              </label>
+            <% end %>
+          </div>
+        </fieldset>
+
+        <fieldset class="space-y-2">
+          <legend class="block text-xs font-semibold uppercase tracking-wide text-slate-700">
+            2. Choose Inputs
+          </legend>
+          <div class="flex flex-wrap gap-4 text-xs">
+            <label class="inline-flex cursor-pointer items-center gap-2 font-medium text-slate-800">
+              <input
+                type="radio"
+                name="input_mode"
+                value="original"
+                checked={@input_mode == "original"}
+                class="focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900"
+              /> Original pinned inputs ({length(@original_inputs)})
+            </label>
+            <label class="inline-flex cursor-pointer items-center gap-2 font-medium text-slate-800">
+              <input
+                type="radio"
+                name="input_mode"
+                value="new_snapshot"
+                checked={@input_mode == "new_snapshot"}
+                class="focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900"
+              /> Newer named snapshot
+            </label>
+          </div>
+
+          <div
+            :if={@input_mode == "new_snapshot"}
+            id="rerun-new-snapshot-fields"
+            class="mt-3 grid gap-3 rounded-lg border border-slate-200 bg-slate-50 p-3.5 sm:grid-cols-2"
+          >
+            <div>
+              <label
+                for="rerun-snapshot-name"
+                class="block text-xs font-medium text-slate-700"
+              >
+                Named snapshot label
+              </label>
+              <input
+                id="rerun-snapshot-name"
+                type="text"
+                name="snapshot_name"
+                value={@snapshot_name}
+                placeholder="dns_export_2026_12_17"
+                phx-debounce="250"
+                required
+                class="beam-field mt-1 text-xs"
+              />
+            </div>
+            <div>
+              <label
+                for="rerun-snapshot-path"
+                class="block text-xs font-medium text-slate-700"
+              >
+                Snapshot path
+              </label>
+              <input
+                id="rerun-snapshot-path"
+                type="text"
+                name="snapshot_path"
+                value={@snapshot_path}
+                placeholder="/snapshots/dns_export_latest.json"
+                phx-debounce="250"
+                required
+                class="beam-field beam-field-mono mt-1"
+              />
+            </div>
+            <div>
+              <label for="rerun-snapshot-sha" class="block text-xs font-medium text-slate-700">
+                Snapshot SHA-256 (optional)
+              </label>
+              <input
+                id="rerun-snapshot-sha"
+                type="text"
+                name="snapshot_sha256"
+                value={@snapshot_sha256}
+                placeholder="64-char hex digest"
+                phx-debounce="250"
+                class="beam-field beam-field-mono mt-1"
+              />
+            </div>
+            <div>
+              <label
+                for="rerun-snapshot-notes"
+                class="block text-xs font-medium text-slate-700"
+              >
+                Notes (optional)
+              </label>
+              <input
+                id="rerun-snapshot-notes"
+                type="text"
+                name="snapshot_notes"
+                value={@snapshot_notes}
+                placeholder="Updated sanitized export"
+                phx-debounce="250"
+                class="beam-field mt-1 text-xs"
+              />
+            </div>
+          </div>
+        </fieldset>
+
+        <%!-- Policy & Digest Preview --%>
+        <div
+          :if={@rerun_preview}
+          id="rerun-policy-preview"
+          class="space-y-3 rounded-lg border border-slate-200 bg-slate-50/80 p-3.5 text-xs"
+        >
+          <div class="font-semibold uppercase tracking-wide text-slate-700">
+            Policy &amp; Digest Preview
+          </div>
+          <dl class="grid gap-3 sm:grid-cols-3">
+            <div>
+              <dt class="text-slate-600">Target Commit SHA</dt>
+              <dd class="mt-1">
+                <.sha_badge
+                  id={"rerun-preview-target-sha-#{@run.id}"}
+                  sha={@rerun_preview.target_commit_sha}
+                  show_full={true}
+                />
+              </dd>
+            </div>
+            <div>
+              <dt class="text-slate-600">Current Project Policy</dt>
+              <dd class="mt-1 font-mono text-slate-900">
+                v{@rerun_preview.policy_version} · {@rerun_preview.input_count} input ref(s)
+              </dd>
+            </div>
+            <div>
+              <dt class="text-slate-600">Inputs Digest (SHA-256)</dt>
+              <dd class="mt-1">
+                <.sha_badge
+                  id={"rerun-preview-inputs-digest-#{@run.id}"}
+                  sha={@rerun_preview.inputs_digest}
+                  show_full={true}
+                />
+              </dd>
+            </div>
+          </dl>
+          <div :if={@rerun_preview.checks != []} class="border-t border-slate-200 pt-2">
+            <span class="text-slate-600">Check digests:</span>
+            <ul class="mt-1 space-y-1 font-mono text-[11px] text-slate-700">
+              <li :for={chk <- @rerun_preview.checks}>
+                {chk.name} · {chk.runner_profile} · digest {short_sha(chk.check_digest)}…
+              </li>
+            </ul>
+          </div>
+
+          <%!-- Separate Hypothetical Rerun Compatibility Preview (never mutates archive above) --%>
+          <div
+            :if={@rerun_compatibility_preview}
+            id="hypothetical-rerun-compatibility-preview"
+            class="rounded-md border border-sky-300 bg-sky-50/80 p-3 text-xs text-sky-950"
+          >
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <span class="font-semibold">
+                Hypothetical Rerun Compatibility Preview (New Snapshot Inputs)
+              </span>
+              <.status_badge tone={:info}>Preview only · Archive unchanged</.status_badge>
+            </div>
+            <p class="mt-1 text-sky-900">
+              Historical evidence above stays immutable. Under the selected newer snapshot inputs,
+              <strong>{@rerun_compatibility_preview.incompatible_count}</strong>
+              of {@rerun_compatibility_preview.total_count} archived evidence record(s) would require fresh verification in the new run.
+            </p>
+            <ul
+              :if={@rerun_compatibility_preview.rows != []}
+              class="mt-2 space-y-1 border-t border-sky-200 pt-2"
+            >
+              <li
+                :for={hrow <- @rerun_compatibility_preview.rows}
+                class="flex flex-wrap items-center justify-between gap-2"
+              >
+                <span class="font-mono text-[11px] text-sky-950">
+                  {hrow.check_name || hrow.evidence.source_ref}
+                </span>
+                <%= if hrow.applicable? do %>
+                  <.status_badge tone={:ok}>Compatible with new inputs</.status_badge>
+                <% else %>
+                  <span class="inline-flex flex-wrap items-center gap-1.5">
+                    <.status_badge tone={:warn}>Would require rerun</.status_badge>
+                    <span class="font-mono text-[10px] text-sky-900">
+                      {format_blocker_atom(hrow.reason)} ({hrow.reason})
+                    </span>
+                  </span>
+                <% end %>
+              </li>
+            </ul>
+          </div>
+        </div>
+
+        <%!-- Inline Active-Slot Warning Notice --%>
+        <div
+          :if={@active_run_summary}
+          id="rerun-active-slot-warning"
+          role="status"
+          class="rounded-lg border border-amber-300 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-950"
+        >
+          <span class="font-semibold">Single active run slot currently occupied:</span>
+          Run
+          <.link
+            navigate={"/runs/#{@active_run_summary.id}"}
+            class="font-mono font-semibold underline hover:text-amber-800"
+          >
+            {short_id(@active_run_summary.id)}
+          </.link>
+          ({@active_run_summary.status}) holds the active run slot. Wait for it to finish or cancel it before launching a scoped check rerun.
+        </div>
+
+        <div class="flex flex-wrap items-center justify-between gap-3">
+          <.button
+            id="submit-rerun-checks-btn"
+            type="submit"
+            disabled={@selected_checks == []}
+            phx-disable-with="Launching rerun..."
+          >
+            Launch Scoped Check Rerun
+          </.button>
+          <span class="text-xs text-slate-600">
+            Historical run and evidence remain immutable.
+          </span>
+        </div>
+      </form>
+    <% end %>
+  </.card>
+</section>

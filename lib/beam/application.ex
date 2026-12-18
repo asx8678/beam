@@ -20,18 +20,25 @@ defmodule Beam.Application do
   @impl true
   def start(_type, _args) do
     ensure_repo_dir!()
+    run_recovery_boot? = start_recovery_boot?()
 
     base_children = [
       Beam.Redactor,
+      %{
+        id: Beam.LocalSessionInit,
+        start: {__MODULE__, :init_local_session, []},
+        restart: :transient,
+        type: :worker
+      },
       Beam.Repo,
       {Phoenix.PubSub, name: Beam.PubSub},
       {Registry, keys: :unique, name: Beam.RunRegistry},
       {Task.Supervisor, name: Beam.AsyncTasks},
-      Beam.EngineSupervisor
+      {Beam.EngineSupervisor, [wait_for_recovery_boot: run_recovery_boot?]}
     ]
 
     recovery_children =
-      if start_recovery_boot?() do
+      if run_recovery_boot? do
         [{Beam.RecoveryBoot, []}]
       else
         []
@@ -46,16 +53,15 @@ defmodule Beam.Application do
       name: Beam.Supervisor
     ]
 
-    case Supervisor.start_link(children, opts) do
-      {:ok, pid} ->
-        # Ensure operator state dir (0700), secret_key_base (0600), and operator.token (0600)
-        # exist and are registered with Beam.Redactor immediately on boot.
-        {:ok, _} = LocalSession.ensure_initialized()
-        {:ok, pid}
+    Supervisor.start_link(children, opts)
+  end
 
-      error ->
-        error
-    end
+  @doc false
+  def init_local_session do
+    # Ensure operator state dir (0700), secret_key_base (0600), and operator.token (0600)
+    # exist and are registered with Beam.Redactor strictly BEFORE BeamWeb.Endpoint starts.
+    {:ok, _} = LocalSession.ensure_initialized()
+    :ignore
   end
 
   @impl true

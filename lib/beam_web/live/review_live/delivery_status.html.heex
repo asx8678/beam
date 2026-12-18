@@ -1,0 +1,180 @@
+<% invalidated_evidence? = Enum.any?(@evidence_rows, &(not &1.applicable?)) %>
+<% checks_blocked_alert? =
+  (not @run.read_only_mode and not @gates.checks_valid?) or
+    (@run.read_only_mode and invalidated_evidence?) %>
+<% critical_review_unmet? =
+  @gates.critical_review_required? and not @gates.critical_review_satisfied? %>
+<% show_top_gate_alert? = checks_blocked_alert? or critical_review_unmet? %>
+<%!-- High-Contrast Top Alert for Candidate Drift or Unmet/Expired Critical Review --%>
+<div
+  :if={show_top_gate_alert?}
+  id="review-gate-alert-banner"
+  role="alert"
+  class="rounded-xl border border-rose-300 bg-rose-50 px-5 py-4 text-sm text-rose-950 shadow-xs"
+>
+  <div class="flex flex-wrap items-start justify-between gap-3">
+    <div class="space-y-1">
+      <div class="flex flex-wrap items-center gap-2">
+        <span class="font-semibold">
+          <%= cond do %>
+            <% invalidated_evidence? and critical_review_unmet? -> %>
+              Candidate drift &amp; unmet Critical review — publication blocked
+            <% invalidated_evidence? -> %>
+              Candidate commit drift detected — verification checks invalidated
+            <% critical_review_unmet? -> %>
+              Critical final review required before delivery
+            <% true -> %>
+              Verification checks incomplete — delivery gated
+          <% end %>
+        </span>
+        <.status_badge tone={:danger}>Action required</.status_badge>
+      </div>
+      <p :if={checks_blocked_alert?} class="text-xs text-rose-900">
+        <%= cond do %>
+          <% invalidated_evidence? -> %>
+            Recorded verification evidence no longer matches active commit
+            <code class="font-mono font-semibold">{short_sha(
+              @run.candidate_commit_sha || @run.head_commit_sha
+            )}</code> or current project policy. Re-run required checks before delivering.
+          <% not @gates.has_candidate? -> %>
+            No candidate commit has been promoted yet. Delivery actions stay disabled until verification passes on a candidate commit.
+          <% true -> %>
+            Required verification checks are missing or failing for candidate <code class="font-mono font-semibold">{short_sha(@run.candidate_commit_sha)}</code>.
+        <% end %>
+      </p>
+      <p :if={critical_review_unmet?} class="text-xs text-rose-900">
+        <%= if @budget_summary && @budget_summary.opus_turns_remaining == 0 do %>
+          Critical review is unmet or expired with <strong>0 Opus turns remaining</strong>
+          for candidate <code class="font-mono font-semibold">{short_sha(@run.candidate_commit_sha || @run.head_commit_sha)}</code>.
+          Record an explicit human Critical review or grant +1 Opus turn below.
+        <% else %>
+          Critical final review is required for exact candidate
+          <code class="font-mono font-semibold">{short_sha(
+            @run.candidate_commit_sha || @run.head_commit_sha
+          )}</code> before delivery.
+        <% end %>
+      </p>
+    </div>
+    <a
+      href="#publish-gates-section"
+      class="inline-flex shrink-0 items-center rounded-md border border-rose-300 bg-white px-3 py-1.5 text-xs font-medium text-rose-900 transition-[background-color,transform] duration-150 ease-out hover:bg-rose-100 active:scale-[0.97] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-rose-900"
+    >
+      Jump to Publication Gates &darr;
+    </a>
+  </div>
+</div>
+
+<%!-- Read-Only PR Review Banner --%>
+<div
+  :if={@run.read_only_mode}
+  id="read-only-pr-banner"
+  role="status"
+  class="rounded-xl border border-sky-300 bg-sky-50 px-5 py-3.5 text-sm text-sky-950"
+>
+  <div class="flex flex-wrap items-center justify-between gap-2">
+    <span class="font-semibold">Read-only PR Review — Publish disabled</span>
+    <.status_badge tone={:info}>read_only_mode</.status_badge>
+  </div>
+  <p class="mt-1 text-xs text-sky-900">
+    This run inspects pinned PR commits read-only. Local branch delivery, remote pushes, and Draft PR publication are disabled.
+  </p>
+</div>
+
+<%!-- Published / Restored / Outdated Draft PR Identity Banner --%>
+<div
+  :if={@published_pr}
+  id="published-pr-banner"
+  class={[
+    "rounded-xl border px-5 py-4 text-sm",
+    @published_pr.outdated? && "border-amber-300 bg-amber-50 text-amber-950",
+    not @published_pr.outdated? && "border-emerald-300 bg-emerald-50 text-emerald-950"
+  ]}
+>
+  <div class="flex flex-wrap items-center justify-between gap-2">
+    <div class="flex flex-wrap items-center gap-2">
+      <span class="font-semibold">
+        Draft PR #{@published_pr.number}
+      </span>
+      <%= if @published_pr.outdated? do %>
+        <.status_badge tone={:warn}>
+          Outdated — published for older commit {short_sha(@published_pr.head_sha)}
+        </.status_badge>
+      <% else %>
+        <.status_badge tone={:ok}>
+          <%= if @published_pr.restored? do %>
+            Restored idempotently
+          <% else %>
+            Published
+          <% end %>
+        </.status_badge>
+      <% end %>
+    </div>
+    <%= if safe_http_url?(@published_pr.url) do %>
+      <a
+        id="published-pr-link"
+        href={@published_pr.url}
+        target="_blank"
+        rel="noopener noreferrer"
+        class={[
+          "font-mono text-xs font-medium underline",
+          @published_pr.outdated? && "text-amber-950 hover:text-amber-800",
+          not @published_pr.outdated? && "text-emerald-900 hover:text-emerald-700"
+        ]}
+      >
+        {@published_pr.url}
+      </a>
+    <% else %>
+      <code
+        id="published-pr-link"
+        class="break-all rounded bg-white/70 px-1.5 py-0.5 font-mono text-xs text-slate-800"
+      >
+        {@published_pr.url}
+      </code>
+    <% end %>
+  </div>
+  <p :if={@published_pr.outdated?} class="mt-1.5 text-xs text-amber-900">
+    This Draft PR reflects older commit <code class="font-mono font-semibold">{short_sha(@published_pr.head_sha)}</code>,
+    not the active candidate <code class="font-mono font-semibold">{short_sha(@run.candidate_commit_sha)}</code>.
+  </p>
+  <div class="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1.5 font-mono text-xs">
+    <span>Branch: {@published_pr.head_branch}</span>
+    <span class="inline-flex items-center gap-1.5">
+      <span>Published commit:</span>
+      <.sha_badge id="published-pr-head-sha" sha={@published_pr.head_sha} />
+    </span>
+  </div>
+</div>
+
+<%!-- Local Branch Delivery Banner --%>
+<div
+  :if={@local_branch_delivery}
+  id="local-branch-delivered-banner"
+  class={[
+    "rounded-xl border px-5 py-3.5 text-sm",
+    @local_branch_delivery.outdated? && "border-amber-300 bg-amber-50 text-amber-950",
+    not @local_branch_delivery.outdated? && "border-slate-300 bg-slate-50 text-slate-900"
+  ]}
+>
+  <div class="flex flex-wrap items-center justify-between gap-2">
+    <span class="font-semibold">Local Branch Delivered</span>
+    <%= if @local_branch_delivery.outdated? do %>
+      <.status_badge tone={:warn}>
+        Outdated — delivered for older commit {short_sha(
+          @local_branch_delivery.candidate_commit_sha
+        )}
+      </.status_badge>
+    <% else %>
+      <.status_badge tone={:ok}>local_branch</.status_badge>
+    <% end %>
+  </div>
+  <div class="mt-1.5 flex flex-wrap items-center gap-x-4 gap-y-1 font-mono text-xs text-slate-700">
+    <span>Local ref: {@local_branch_delivery.local_branch}</span>
+    <span class="inline-flex items-center gap-1.5">
+      <span>Candidate SHA:</span>
+      <.sha_badge
+        id="local-branch-delivered-sha"
+        sha={@local_branch_delivery.candidate_commit_sha}
+      />
+    </span>
+  </div>
+</div>

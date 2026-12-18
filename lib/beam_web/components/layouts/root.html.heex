@@ -1,15 +1,23 @@
 <!DOCTYPE html>
-<html lang="en" class="h-full antialiased">
+<html lang="en" class="antialiased">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="csrf-token" content={get_csrf_token()} />
-    <title>{if assigns[:page_title] in [nil, "", "Beam"], do: "Beam", else: "#{@page_title} · Beam"}</title>
+    <title>
+      {if assigns[:page_title] in [nil, "", "Beam"], do: "Beam", else: "#{@page_title} · Beam"}
+    </title>
+    <script>
+      try {
+        document.documentElement.dataset.theme = localStorage.getItem('beam.theme') || 'dark';
+        document.documentElement.dataset.compact = localStorage.getItem('beam.compact') || 'false';
+      } catch { document.documentElement.dataset.theme = 'dark'; }
+    </script>
     <link phx-track-static rel="stylesheet" href={~p"/assets/app.css"} />
     <script defer phx-track-static type="text/javascript" src={~p"/assets/app.js"}>
     </script>
   </head>
-  <body class="min-h-full bg-slate-50 text-slate-900 selection:bg-slate-900 selection:text-white">
+  <body>
     {@inner_content}
   </body>
 </html>

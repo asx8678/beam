@@ -1,0 +1,366 @@
+<%!-- Section 1: Pending Approvals --%>
+<section id="pending-approvals-section" class="space-y-4">
+  <div class="record-subheading">
+    <h2>Pending approvals</h2>
+    <.status_badge tone={if(@pending_decisions == [], do: :neutral, else: :warn)}>
+      {length(@pending_decisions)} pending
+    </.status_badge>
+  </div>
+  <%= if @pending_decisions == [] do %>
+    <div class="clear-inbox">
+      <.icon name={:check} />
+      <h3>No pending requests</h3>
+      <p>New requests will appear here when a run needs your decision.</p>
+    </div>
+  <% else %>
+    <div class="space-y-4">
+      <%= for decision <- @pending_decisions do %>
+        <% run = Map.get(@runs_by_id, decision.run_id) %>
+        <% project = run && Map.get(@projects_by_id, run.project_id) %>
+        <% task = decision.task_id && Map.get(@tasks_by_id, decision.task_id) %>
+        <% req_id = Map.get(@request_ids, decision.id) || Validations.uuid7() %>
+        <% remaining = remaining_seconds(decision.expires_at, @now_utc) %>
+        <% expired? = remaining <= 0 %>
+        <% fetch_kind? = decision.decision_kind == "test_access_fetch" %>
+        <% note_val = Map.get(@decision_notes, decision.id, "") %>
+        <div
+          id={"pending-decision-#{decision.id}"}
+          data-decision-id={decision.id}
+          data-decision-status={decision.status}
+        >
+          <.card class={if(expired?, do: "border-rose-200", else: "border-amber-200")}>
+            <:header>
+              <div class="flex flex-wrap items-start justify-between gap-3">
+                <div class="space-y-1">
+                  <div class="flex flex-wrap items-center gap-2">
+                    <h3 class="text-base font-semibold text-slate-950">
+                      {decision_title(decision)}
+                    </h3>
+                    <.status_badge tone={if(expired?, do: :danger, else: :warn)}>
+                      <%= if expired? do %>
+                        Expired
+                      <% else %>
+                        Approval needed
+                      <% end %>
+                    </.status_badge>
+                    <.status_badge tone={:neutral}>
+                      {decision.decision_kind}
+                    </.status_badge>
+                  </div>
+                  <p class="text-xs text-slate-600">
+                    Run
+                    <.link
+                      navigate={"/runs/#{decision.run_id}"}
+                      class="font-mono text-slate-800 underline hover:text-slate-950"
+                    >
+                      {short_id(decision.run_id)}
+                    </.link>
+                    <%= if project do %>
+                      · {project.name}
+                    <% end %>
+                  </p>
+                </div>
+
+                <div class="decision-expiry">
+                  <div
+                    id={"countdown-#{decision.id}"}
+                    phx-hook="CountdownTimer"
+                    data-expires-at={iso8601_or_blank(decision.expires_at)}
+                    data-decision-id={decision.id}
+                    data-expired-event="decision_expired"
+                    data-countdown-suffix=" remaining"
+                    data-expired-label="Expired"
+                    class={[
+                      "font-mono font-semibold tabular-nums",
+                      expired? && "text-rose-700",
+                      not expired? && "text-amber-800"
+                    ]}
+                  >
+                    <span data-countdown-text>{format_countdown(remaining)}</span>
+                  </div>
+                  <div class="mt-0.5 font-mono text-slate-600">
+                    Expires {format_utc(decision.expires_at)}
+                  </div>
+                </div>
+              </div>
+            </:header>
+
+            <div class="request-grid">
+              <%!-- Server-Generated Verified Fields (Operation & Impact First, Digests Collapsible Below) --%>
+              <div class="request-facts">
+                <div class="mb-3 flex items-center justify-between gap-2">
+                  <span class="text-xs font-semibold uppercase tracking-wider text-slate-700">
+                    Verified request
+                  </span>
+                  <span class="font-mono text-xs text-slate-600">
+                    Policy v{decision.policy_version}
+                  </span>
+                </div>
+
+                <dl class="divide-y divide-slate-200 text-sm">
+                  <div class="grid gap-1 py-2.5 sm:grid-cols-4 sm:gap-4">
+                    <dt class="font-medium text-slate-600">Test</dt>
+                    <dd class="font-medium text-slate-900 sm:col-span-3">
+                      {test_summary_line(decision, run, task)}
+                    </dd>
+                  </div>
+
+                  <div class="grid gap-1 py-2.5 sm:grid-cols-4 sm:gap-4">
+                    <dt class="font-medium text-slate-600">Exact operation</dt>
+                    <dd class="break-words text-slate-900 sm:col-span-3">
+                      {decision.exact_operation}
+                    </dd>
+                  </div>
+
+                  <div
+                    :if={fetch_kind?}
+                    class="grid gap-1 py-2.5 sm:grid-cols-4 sm:gap-4"
+                  >
+                    <dt class="font-medium text-slate-600">What leaves the machine</dt>
+                    <dd class="text-slate-900 sm:col-span-3">
+                      {decision.what_leaves_machine}
+                    </dd>
+                  </div>
+
+                  <div
+                    :if={fetch_kind?}
+                    class="grid gap-1 py-2.5 sm:grid-cols-4 sm:gap-4"
+                  >
+                    <dt class="font-medium text-slate-600">What the test receives</dt>
+                    <dd class="text-slate-900 sm:col-span-3">
+                      {decision.what_test_receives}
+                    </dd>
+                  </div>
+
+                  <div
+                    :if={fetch_kind? or non_blank(decision.runner_profile)}
+                    class="grid gap-1 py-2.5 sm:grid-cols-4 sm:gap-4"
+                  >
+                    <dt class="font-medium text-slate-600">Runner</dt>
+                    <dd class="text-slate-900 sm:col-span-3">
+                      <span>{format_runner_profile(decision.runner_profile)}</span>
+                      <span
+                        :if={decision.runner_profile}
+                        class="ml-2 font-mono text-xs text-slate-600"
+                      >
+                        ({decision.runner_profile})
+                      </span>
+                    </dd>
+                  </div>
+
+                  <div class="grid gap-1 py-2.5 sm:grid-cols-4 sm:gap-4">
+                    <dt class="font-medium text-slate-600">Validity</dt>
+                    <dd class="text-slate-900 sm:col-span-3">
+                      {validity_statement(decision)}
+                    </dd>
+                  </div>
+                </dl>
+
+                <details
+                  id={"pending-bindings-#{decision.id}"}
+                  open={MapSet.member?(@open_bindings, decision.id)}
+                  class="mt-3 rounded-md border border-slate-200 bg-white px-3 py-2 text-xs"
+                >
+                  <summary
+                    id={"pending-bindings-summary-#{decision.id}"}
+                    phx-click="toggle_bindings"
+                    phx-value-decision_id={decision.id}
+                    class="cursor-pointer select-none font-medium text-slate-700 hover:text-slate-950"
+                  >
+                    Cryptographic bindings &amp; full SHAs (Base {short_sha(
+                      decision.base_commit_sha
+                    )} · Candidate {short_sha(decision.candidate_commit_sha)} · Policy v{decision.policy_version})
+                  </summary>
+                  <div class="mt-2.5 space-y-2 border-t border-slate-100 pt-2.5">
+                    <div class="flex flex-wrap items-center gap-2">
+                      <span class="font-medium text-slate-600">Base commit:</span>
+                      <.sha_badge
+                        id={"pending-base-sha-#{decision.id}"}
+                        sha={decision.base_commit_sha}
+                        show_full={true}
+                      />
+                    </div>
+                    <div class="flex flex-wrap items-center gap-2">
+                      <span class="font-medium text-slate-600">Candidate commit:</span>
+                      <.sha_badge
+                        id={"pending-cand-sha-#{decision.id}"}
+                        sha={decision.candidate_commit_sha}
+                        show_full={true}
+                      />
+                    </div>
+                    <div
+                      :if={decision.target_revision_sha}
+                      class="flex flex-wrap items-center gap-2"
+                    >
+                      <span class="font-medium text-slate-600">Target external revision:</span>
+                      <.sha_badge
+                        id={"pending-ext-sha-#{decision.id}"}
+                        sha={decision.target_revision_sha}
+                        show_full={true}
+                      />
+                    </div>
+                    <div class="flex flex-wrap items-center gap-2">
+                      <span class="font-medium text-slate-600">Inputs digest:</span>
+                      <.sha_badge
+                        id={"pending-inputs-digest-#{decision.id}"}
+                        sha={decision.inputs_digest}
+                        show_full={true}
+                      />
+                    </div>
+                    <div class="flex flex-wrap items-center gap-2">
+                      <span class="font-medium text-slate-600">Binding digest:</span>
+                      <.sha_badge
+                        id={"pending-binding-digest-#{decision.id}"}
+                        sha={decision.request_binding_digest}
+                        show_full={true}
+                      />
+                    </div>
+                    <div class="flex flex-wrap items-center gap-2">
+                      <span class="font-medium text-slate-600">Policy version:</span>
+                      <code class="font-mono text-[11px] text-slate-800">
+                        v{decision.policy_version}
+                      </code>
+                    </div>
+                  </div>
+                </details>
+              </div>
+
+              <%!-- Visually Separated Untrusted Agent Rationale Box (Strictly HTML-Escaped) --%>
+              <div
+                id={"untrusted-rationale-#{decision.id}"}
+                data-untrusted-rationale="true"
+                class="rounded-lg border-2 border-dashed border-amber-300 bg-amber-50/60 p-4"
+              >
+                <div class="flex items-center justify-between gap-2">
+                  <h4 class="text-xs font-semibold uppercase tracking-wide text-amber-950">
+                    Why (Agent-provided rationale — unverified)
+                  </h4>
+                  <span class="text-[11px] font-medium text-amber-900">
+                    Untrusted plain text
+                  </span>
+                </div>
+                <p class="mt-1.5 whitespace-pre-wrap break-words text-sm text-amber-950">
+                  {decision.agent_rationale}
+                </p>
+              </div>
+
+              <%!-- Optional Decision Note, Irreversibility Guidance & Decision Controls --%>
+              <form
+                id={"decision-note-form-#{decision.id}"}
+                phx-change="update_decision_note"
+                phx-submit="submit_decision"
+                class="space-y-3 border-t border-slate-200 pt-3"
+              >
+                <input type="hidden" name="decision_id" value={decision.id} />
+                <input type="hidden" name="request_id" value={req_id} />
+                <input
+                  type="hidden"
+                  name="expected_binding_digest"
+                  value={decision.request_binding_digest}
+                />
+                <input
+                  type="hidden"
+                  name="expected_policy_version"
+                  value={decision.policy_version}
+                />
+
+                <div class="max-w-xl">
+                  <label
+                    for={"decision-note-#{decision.id}"}
+                    class="block text-xs font-medium text-slate-700"
+                  >
+                    Decision note · optional, saved to history
+                  </label>
+                  <input
+                    id={"decision-note-#{decision.id}"}
+                    type="text"
+                    name="decision_note"
+                    value={note_val}
+                    phx-debounce="200"
+                    disabled={expired?}
+                    placeholder="Optional context for why this request was approved or denied"
+                    class="beam-field mt-1 text-xs"
+                  />
+                </div>
+
+                <p class="text-xs text-slate-600">
+                  <%= if fetch_kind? do %>
+                    <strong class="font-semibold text-slate-800">Fetch once</strong>
+                    immediately executes one pinned read-only external read and consumes this single-use grant.
+                    <strong class="font-semibold text-slate-800">Deny</strong>
+                    leaves only the dependent check unverified while independent work continues.
+                  <% else %>
+                    <strong class="font-semibold text-slate-800">Approve once</strong>
+                    immediately records and consumes this single-use authorization.
+                    <strong class="font-semibold text-slate-800">Deny</strong>
+                    rejects this exception while independent work continues.
+                  <% end %>
+                </p>
+
+                <%!-- Decision Controls (inside form so live decision_note is always submitted) --%>
+                <div class="flex flex-wrap items-center justify-between gap-3">
+                  <div class="flex flex-wrap items-center gap-2">
+                    <%= if fetch_kind? do %>
+                      <.button
+                        id={"fetch-once-#{decision.id}"}
+                        type="submit"
+                        name="action"
+                        value="fetch_once"
+                        variant={if(expired?, do: :secondary, else: :primary)}
+                        disabled={expired?}
+                        phx-disable-with="Fetching..."
+                      >
+                        Fetch once
+                      </.button>
+                    <% else %>
+                      <.button
+                        id={"approve-once-#{decision.id}"}
+                        type="submit"
+                        name="action"
+                        value="approve_once"
+                        variant={if(expired?, do: :secondary, else: :primary)}
+                        disabled={expired?}
+                        phx-disable-with="Approving..."
+                      >
+                        Approve once
+                      </.button>
+                    <% end %>
+
+                    <.button
+                      id={"deny-#{decision.id}"}
+                      type="submit"
+                      name="action"
+                      value="deny"
+                      variant={:secondary}
+                      disabled={expired?}
+                      phx-disable-with="Denying..."
+                    >
+                      Deny
+                    </.button>
+
+                    <%= if expired? do %>
+                      <.button
+                        id={"attach-snapshot-expired-#{decision.id}"}
+                        type="button"
+                        variant={:primary}
+                        phx-click="open_snapshot_form"
+                        phx-value-run_id={decision.run_id}
+                        phx-value-decision_id={decision.id}
+                      >
+                        Attach approved local snapshot
+                      </.button>
+                    <% end %>
+                  </div>
+
+                  <span class="font-mono text-[11px] text-slate-600">
+                    Decision {short_id(decision.id)}
+                  </span>
+                </div>
+              </form>
+            </div>
+          </.card>
+        </div>
+      <% end %>
+    </div>
+  <% end %>
+</section>

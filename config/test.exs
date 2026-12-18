@@ -29,6 +29,7 @@ config :beam,
   sandbox_runner: Beam.Sandbox.Runners.FakeRunner,
   connector_source: Beam.Connectors.FakeAzureDevOps,
   git_publisher: Beam.Git.FakeProvider,
+  preflight_probe_acp_default: false,
   state_dir:
     Path.expand(
       "../priv/data/test_state#{System.get_env("MIX_TEST_PARTITION")}",
@@ -39,11 +40,6 @@ config :beam,
       "../priv/data/test_data#{System.get_env("MIX_TEST_PARTITION")}",
       __DIR__
     )
-
-config :beam, Beam.ACP.Client, adapter: Beam.ACP.FakePeer
-config :beam, Beam.Sandbox.Runner, adapter: Beam.Sandbox.Runners.FakeRunner
-config :beam, Beam.Connectors.Source, adapter: Beam.Connectors.FakeAzureDevOps
-config :beam, Beam.Git.Publisher, adapter: Beam.Git.FakeProvider
 
 # Print only warnings and errors during test
 config :logger, level: :warning

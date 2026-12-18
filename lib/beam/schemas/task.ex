@@ -202,7 +202,11 @@ defmodule Beam.Schemas.Task do
         if json == "[]" do
           changeset
         else
-          add_error(changeset, :write_paths_json, "non-edit tasks must have empty write_paths_json ('[]')")
+          add_error(
+            changeset,
+            :write_paths_json,
+            "non-edit tasks must have empty write_paths_json ('[]')"
+          )
         end
 
       _ ->

@@ -1,0 +1,403 @@
+<form id="new-run-form" phx-change="update_form" phx-submit="launch_run">
+  <input type="hidden" name="run[creation_request_id]" value={@creation_request_id} />
+  <div class="composer">
+    <label for="run_goal" class="sr-only">Goal or pull request link</label>
+    <textarea
+      id="run_goal"
+      name="run[goal]"
+      rows="4"
+      phx-debounce="300"
+      placeholder="Describe a task or paste a pull request URL…"
+    >{@form_data["goal"]}</textarea>
+    <div class="composer-bar">
+      <label class="composer-tool project-tool" for="run_project_id">
+        <.icon name={:setup} /><span class="tool-label">Target project</span>
+        <select
+          id="run_project_id"
+          name="run[project_id]"
+          required
+          title={if @selected_project, do: @selected_project.name, else: "Select project"}
+        >
+          <option value="">Select project</option>
+          <option
+            :for={proj <- @projects}
+            value={proj.id}
+            selected={@form_data["project_id"] == proj.id}
+          >
+            {proj.name}
+          </option>
+        </select>
+        <.icon name={:down} />
+      </label>
+      <label class="composer-tool branch-tool" for="run_base_ref">
+        <.icon name={:branch} /><span class="tool-label">Base branch or commit</span>
+        <input
+          id="run_base_ref"
+          type="text"
+          name="run[base_ref]"
+          value={@form_data["base_ref"]}
+          phx-debounce="300"
+          placeholder={(@selected_project && @selected_project.default_branch) || "Base ref"}
+          title="Base branch or commit"
+        />
+      </label>
+      <label class="composer-tool mode-tool" for="run_mode">
+        <.icon name={:play} /><span class="tool-label">Execution mode</span>
+        <select id="run_mode" name="run[mode]">
+          <option value="goal" selected={@form_data["mode"] == "goal"}>Investigate</option>
+          <option value="bug_fix" selected={@form_data["mode"] == "bug_fix"}>Bug fix</option>
+          <option value="pr_review" selected={@form_data["mode"] == "pr_review"}>
+            Review PR
+          </option>
+        </select>
+        <.icon name={:down} />
+      </label>
+      <.button
+        type="submit"
+        id="start-run-submit"
+        disabled={assigns[:active_run_summary] != nil}
+        aria-describedby={assigns[:active_run_summary] && "active-run-conflict-banner"}
+        phx-disable-with="Starting…"
+      >
+        Start run <.icon name={:arrow} />
+      </.button>
+    </div>
+  </div>
+  <p
+    :if={@mode_auto_switched_notice}
+    id="mode-auto-switch-notice"
+    role="status"
+    class="mt-3 text-xs text-sky-900"
+  >
+    {@mode_auto_switched_notice}
+  </p>
+  <div
+    :if={match?({:ok, _}, @suggestion)}
+    id="project-suggestion-banner"
+    class="flex flex-wrap items-center justify-between gap-2 rounded-md border border-sky-200 bg-sky-50 px-3 py-2 text-xs text-sky-950"
+  >
+    <% {:ok, %{project: suggested, reason: reason}} = @suggestion %>
+    <div>
+      <span class="font-semibold">Suggested project:</span>
+      <span class="font-mono font-semibold">{suggested.name}</span>
+      <span class="text-sky-800">({format_suggestion_reason(reason)})</span>
+    </div>
+    <button
+      :if={@form_data["project_id"] != suggested.id}
+      type="button"
+      id="confirm-suggested-project-btn"
+      phx-click="confirm_suggested_project"
+      class="rounded-md bg-sky-900 px-2.5 py-1 text-xs font-medium text-white transition-[background-color,transform] duration-150 ease-out hover:bg-sky-800 active:scale-[0.97] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-900"
+    >
+      Confirm {suggested.name}
+    </button>
+    <span
+      :if={@form_data["project_id"] == suggested.id}
+      class="font-mono text-[11px] font-semibold text-emerald-800"
+    >
+      Confirmed
+    </span>
+  </div>
+
+  <div class="run-options">
+    <% review? = @form_data["mode"] == "pr_review" %>
+    <details
+      id={if review?, do: "review-refs", else: "optional-refs"}
+      open={review?}
+      class="disclosure"
+      phx-mounted={JS.ignore_attributes("open")}
+    >
+      <summary>
+        <.icon name={:pull} />Pull request
+        <small>{if review?,
+          do: "Read-only review",
+          else:
+            if(@form_data["pr_url"] != "" or @form_data["pr_ref"] != "",
+              do: "Attached",
+              else: "Optional"
+            )}</small><.icon name={:down} />
+      </summary>
+      <div class="grid gap-3 sm:grid-cols-2">
+        <div>
+          <label for="run_pr_url">Pull request URL</label>
+          <input
+            id="run_pr_url"
+            type="text"
+            name="run[pr_url]"
+            value={@form_data["pr_url"]}
+            phx-debounce="300"
+            placeholder="https://…/pull/248"
+            class="beam-field mt-1"
+          />
+        </div>
+        <div>
+          <label for="run_pr_ref">Head branch or ref {if review?, do: "(required)"}</label>
+          <input
+            id="run_pr_ref"
+            type="text"
+            name="run[pr_ref]"
+            value={@form_data["pr_ref"]}
+            phx-debounce="300"
+            placeholder="feature/checkout-fix"
+            class="beam-field mt-1"
+          />
+        </div>
+      </div>
+    </details>
+    <details class="disclosure" id="run-sources" phx-mounted={JS.ignore_attributes("open")}>
+      <summary>
+        <.icon name={:sources} />Data sources
+        <small>
+          <% extras =
+            length(@form_data["companion_repos"] || []) +
+              length(@form_data["enabled_connectors"] || []) +
+              if(@form_data["include_snapshot"] == "true", do: 1, else: 0) %>
+          {if extras == 0, do: "Primary repository", else: "Primary repository + #{extras}"}
+        </small>
+        <.icon name={:down} />
+      </summary>
+      <fieldset class="space-y-3">
+        <legend class="sr-only">Data sources and read-only connectors</legend>
+        <label class="flex items-start gap-2.5 text-sm text-slate-800">
+          <input type="checkbox" checked disabled class="mt-0.5 rounded border-slate-300" />
+          <span>
+            <span class="font-medium text-slate-950">Primary repository (required)</span>
+            <span
+              :if={@selected_project}
+              class="block break-all font-mono text-xs text-slate-600"
+            >
+              {@selected_project.repo_url}
+            </span>
+          </span>
+        </label>
+
+        <div :if={@companion_repos != []} class="border-t border-slate-100 pt-2.5">
+          <div class="text-xs font-semibold text-slate-700">
+            Allowed Companion Repositories
+          </div>
+          <div class="mt-1.5 space-y-1.5">
+            <label
+              :for={comp <- @companion_repos}
+              class="flex items-center gap-2 text-xs text-slate-700"
+            >
+              <input
+                type="checkbox"
+                name="run[companion_repos][]"
+                value={comp.value}
+                checked={comp.value in (@form_data["companion_repos"] || [])}
+                class="rounded border-slate-300"
+              />
+              <span class="font-mono">{comp.label}</span>
+            </label>
+          </div>
+        </div>
+
+        <div class="border-t border-slate-100 pt-2.5">
+          <label class="flex items-center gap-2 text-xs font-semibold text-slate-700">
+            <input
+              id="run_include_snapshot"
+              type="checkbox"
+              name="run[include_snapshot]"
+              value="true"
+              checked={@form_data["include_snapshot"] == "true"}
+              class="rounded border-slate-300"
+            />
+            <span>Attach imported sanitized snapshot / fixture</span>
+          </label>
+          <div
+            :if={@form_data["include_snapshot"] == "true"}
+            class="mt-2.5 grid gap-3 sm:grid-cols-2"
+          >
+            <div>
+              <label
+                for="run_snapshot_name"
+                class="block text-[11px] font-semibold text-slate-700"
+              >
+                Snapshot Name
+              </label>
+              <input
+                id="run_snapshot_name"
+                type="text"
+                name="run[snapshot_name]"
+                value={@form_data["snapshot_name"]}
+                phx-debounce="300"
+                placeholder="dns-export-sanitized.json"
+                class="beam-field beam-field-mono mt-1"
+              />
+            </div>
+            <div>
+              <label
+                for="run_snapshot_ref"
+                class="block text-[11px] font-semibold text-slate-700"
+              >
+                Snapshot Reference / Path
+              </label>
+              <input
+                id="run_snapshot_ref"
+                type="text"
+                name="run[snapshot_ref]"
+                value={@form_data["snapshot_ref"]}
+                phx-debounce="300"
+                placeholder="snapshot://local/dns-2026-12-17"
+                class="beam-field beam-field-mono mt-1"
+              />
+            </div>
+          </div>
+        </div>
+
+        <div class="border-t border-slate-100 pt-2.5">
+          <div class="flex flex-wrap items-center justify-between gap-1">
+            <span class="text-xs font-semibold text-slate-700">
+              Scoped Read-Only Connectors
+            </span>
+            <span class="font-mono text-[11px] text-slate-600">
+              Unchecked by default
+            </span>
+          </div>
+          <p
+            :if={
+              @project_connectors != [] &&
+                Beam.Connectors.Source.adapter() == Beam.UnconfiguredProvider
+            }
+            class="mt-1 text-xs text-amber-900"
+          >
+            Remote reads are unavailable. Configure a source provider or attach a snapshot.
+          </p>
+          <%= if @project_connectors == [] do %>
+            <p class="mt-1 text-xs text-slate-600">
+              No read-only connectors configured for this project.
+            </p>
+          <% else %>
+            <div class="mt-1.5 space-y-1.5">
+              <label
+                :for={conn <- @project_connectors}
+                class="flex items-center gap-2 text-xs text-slate-700"
+              >
+                <input
+                  type="checkbox"
+                  id={"connector-opt-#{conn.index}"}
+                  disabled={Beam.Connectors.Source.adapter() == Beam.UnconfiguredProvider}
+                  name="run[enabled_connectors][]"
+                  value={conn.value}
+                  checked={conn.value in (@form_data["enabled_connectors"] || [])}
+                  class="rounded border-slate-300"
+                />
+                <span class="font-mono font-medium text-slate-900">{conn.connector}</span>
+                <span class="text-slate-600">({conn.scope})</span>
+              </label>
+            </div>
+          <% end %>
+        </div>
+      </fieldset>
+    </details>
+    <details class="disclosure" id="run-limits" phx-mounted={JS.ignore_attributes("open")}>
+      <summary>
+        <.icon name={:limits} />Run limits
+        <small>{duration_label(@form_data["time_limit_sec"])} · {@form_data["credit_limit"]} credits · {@form_data[
+          "credit_stop_threshold_pct"
+        ]}% if delayed</small><.icon name={:down} />
+      </summary>
+      <fieldset class="space-y-3">
+        <legend class="sr-only">Runtime, credit and effort limits</legend>
+        <div class="grid gap-3 sm:grid-cols-2">
+          <div>
+            <label for="run_time_limit_sec" class="block text-xs font-semibold text-slate-800">
+              Time Limit (seconds)
+            </label>
+            <input
+              id="run_time_limit_sec"
+              type="number"
+              min="60"
+              max="86400"
+              name="run[time_limit_sec]"
+              value={@form_data["time_limit_sec"]}
+              phx-debounce="300"
+              class="beam-field beam-field-mono mt-1"
+            />
+          </div>
+
+          <div>
+            <label for="run_credit_limit" class="block text-xs font-semibold text-slate-800">
+              Credit Limit (credits)
+            </label>
+            <input
+              id="run_credit_limit"
+              required
+              type="number"
+              min="0"
+              step="0.1"
+              name="run[credit_limit]"
+              value={@form_data["credit_limit"]}
+              phx-debounce="300"
+              class="beam-field beam-field-mono mt-1"
+            />
+            <p class="mt-0.5 font-mono text-[11px] text-slate-600">
+              Target: {RunComponents.format_credits(
+                parse_credits_to_micros(
+                  @form_data["credit_limit"],
+                  default_credit_limit_micros()
+                )
+              )}
+            </p>
+          </div>
+
+          <div>
+            <label
+              for="run_credit_stop_threshold_pct"
+              class="block text-xs font-semibold text-slate-800"
+            >
+              Stop spending at (%) when usage reports are delayed
+            </label>
+            <input
+              id="run_credit_stop_threshold_pct"
+              required
+              type="number"
+              min="10"
+              max="100"
+              step="1"
+              name="run[credit_stop_threshold_pct]"
+              value={@form_data["credit_stop_threshold_pct"]}
+              phx-debounce="300"
+              class="beam-field beam-field-mono mt-1"
+            />
+            <p class="mt-0.5 font-mono text-[11px] text-slate-600">
+              Halt paid dispatch at {RunComponents.format_bps_pct(
+                parse_pct_to_bps(
+                  @form_data["credit_stop_threshold_pct"],
+                  default_stop_threshold_bps()
+                )
+              )} when metering lags
+            </p>
+          </div>
+
+          <div>
+            <label
+              for="run_effort_fallback_policy"
+              class="block text-xs font-semibold text-slate-800"
+            >
+              Effort Fallback Policy
+            </label>
+            <select
+              id="run_effort_fallback_policy"
+              name="run[effort_fallback_policy]"
+              class="beam-field mt-1"
+            >
+              <option
+                value="block_and_ask"
+                selected={@form_data["effort_fallback_policy"] == "block_and_ask"}
+              >
+                block_and_ask (default · 0 silent Opus)
+              </option>
+              <option
+                value="downgrade_to_haiku_standard"
+                selected={@form_data["effort_fallback_policy"] == "downgrade_to_haiku_standard"}
+              >
+                downgrade_to_haiku_standard (Haiku Max only)
+              </option>
+            </select>
+          </div>
+        </div>
+      </fieldset>
+    </details>
+  </div>
+</form>

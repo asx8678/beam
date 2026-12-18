@@ -207,7 +207,8 @@ defmodule Beam.Git.FakeProvider do
         remote_branch = fetch(push_spec, :remote_branch) || fetch(push_spec, :head_branch)
         head_sha = fetch(push_spec, :head_sha)
 
-        if not is_binary(remote_branch) or remote_branch == "" or not is_binary(head_sha) or head_sha == "" do
+        if not is_binary(remote_branch) or remote_branch == "" or not is_binary(head_sha) or
+             head_sha == "" do
           {:error, :invalid_push_spec}
         else
           bump_counter(table, :push_count)
@@ -249,9 +250,14 @@ defmodule Beam.Git.FakeProvider do
         title = fetch(pr_spec, :title, "Beam draft PR")
         idem_key = fetch(pr_spec, :idempotency_key)
         raw_body = fetch(pr_spec, :body, "")
-        body = if is_binary(idem_key), do: Publisher.embed_idempotency_trailer(raw_body, idem_key), else: raw_body
 
-        if not is_binary(head_branch) or head_branch == "" or not is_binary(head_sha) or head_sha == "" do
+        body =
+          if is_binary(idem_key),
+            do: Publisher.embed_idempotency_trailer(raw_body, idem_key),
+            else: raw_body
+
+        if not is_binary(head_branch) or head_branch == "" or not is_binary(head_sha) or
+             head_sha == "" do
           {:error, :invalid_pr_spec}
         else
           number = next_pr_number(table)
@@ -358,7 +364,12 @@ defmodule Beam.Git.FakeProvider do
   end
 
   defp next_pr_number(table) do
-    :ets.update_counter(table, {:counter, :next_pr_number}, {2, 1}, {{:counter, :next_pr_number}, 41})
+    :ets.update_counter(
+      table,
+      {:counter, :next_pr_number},
+      {2, 1},
+      {{:counter, :next_pr_number}, 41}
+    )
   end
 
   defp lookup_by_idem_key(_table, nil), do: nil

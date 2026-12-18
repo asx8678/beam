@@ -1,0 +1,83 @@
+/* Navigation and page frame */
+.signed-in { padding-left: var(--nav-size) }
+#console-shell { display: contents }
+#main-content { max-width: 1570px; padding: 32px var(--gutter) 60px; margin: auto; outline: 0; min-width: 0 }
+.skip-link { position: fixed; z-index: 100; top: -100px; padding: 8px 12px; background: var(--ink); color: var(--panel) }
+.skip-link:focus { top: 0 }
+.side-nav {
+  display: flex; flex-direction: column; position: fixed; z-index: 41; inset: 0 auto 0 0;
+  width: var(--nav-size); padding: 0 12px; background: var(--rail); border-right: 1px solid var(--hair); overflow-y: auto;
+}
+.wordmark, .wordmark a, .side-nav nav a, .side-foot, #loopback-lock-indicator, #compose-link, .app-bar, .search-trigger, .jump-input, .jump-links a:not([hidden]) { display: flex; align-items: center; gap: 10px }
+.wordmark { justify-content: space-between; height: 60px; flex: none; padding: 0 3px 0 7px }
+.wordmark a { gap: 8px; font-size: 20px; font-weight: 650; letter-spacing: -.05em }
+.wordmark .icon-button { color: var(--quiet) }
+#compose-link, .side-nav nav a { padding: 7px 11px; font-size: 13.5px; font-weight: 470; border-radius: 7px; color: var(--secondary); min-height: 35px }
+#compose-link { margin: 13px 0 3px; flex: none; background: var(--raised); border: 1px solid var(--line); color: var(--ink); font-weight: 540; min-height: 37px; box-shadow: 0 1px 2px #0001 }
+#compose-link:hover { background: var(--hover) }
+#compose-link[aria-current] { color: var(--brand); background: var(--tint); border-color: color-mix(in srgb, var(--brand) 15%, transparent) }
+.side-nav nav { display: flex; flex-direction: column; flex: 1 }
+.side-nav section { margin-top: 26px }
+.side-nav section + section:not(:last-child) { border-top: 1px solid var(--hair); padding-top: 19px; margin-top: 19px }
+.side-nav section:last-child { margin-top: auto; padding-top: 25px }
+.side-nav h2 { margin: 0 11px 6px; color: var(--quiet); font-size: 12px; letter-spacing: 0; font-weight: 510 }
+.side-nav [data-group=preferences] h2 { display: none }
+.side-nav nav a { margin-top: 2px; min-height: 38px }
+.side-nav nav a .glyph { color: var(--muted) }
+.side-nav nav a:hover { background: var(--raised) }
+.side-nav nav a[aria-current], .side-nav nav a[aria-current] .glyph { color: var(--brand) }
+.side-nav nav a[aria-current] { background: var(--tint); font-weight: 590; box-shadow: inset 3px 0 var(--brand) }
+.side-nav nav :is(b,i) { margin-left: auto }
+.signal:is([data-state=blocked], [data-state=paused], [data-state=awaiting_review]) { color: var(--warning); box-shadow: 0 0 0 3px var(--color-amber-50) }
+.side-nav nav b { background: var(--brand-fill); padding: 0 6px; border-radius: 5px; color: white; font-size: 11px; font-weight: 590; line-height: 18px }
+.side-nav nav b[data-empty] { display: none }
+.side-foot { justify-content: space-between; margin-top: 12px; border-top: 1px solid var(--hair); padding: 16px 2px 18px 9px }
+#loopback-lock-indicator { font-size: 12px; font-weight: 550 }
+#loopback-lock-indicator .glyph { color: var(--quiet) }
+.side-foot small { display: block; font-weight: 400; color: var(--quiet); font-size: 11px; margin-top: 1px }
+.app-bar { position: sticky; top: 0; z-index: 25; height: 54px; border-bottom: 1px solid var(--hair); background: var(--bg); padding: 0 var(--gutter); gap: 9px; font-size: 13px; color: var(--muted) }
+.app-bar strong { font-weight: 510; color: var(--ink) }
+.app-bar .crumb { color: var(--quiet) }
+.app-bar .glyph.crumb { width: 13px }
+.search-trigger { margin-left: auto; color: var(--muted); font-size: 12px; padding: 4px 6px 4px 9px; gap: 7px; border-radius: 7px; min-height: 31px; border: 1px solid var(--line); background: var(--field) }
+.search-trigger:hover { border-color: var(--edge); color: var(--ink) }
+.search-trigger .glyph { width: 15px }
+.beam-app kbd { border-radius: 4px; border: 1px solid var(--line); background: var(--panel); padding: 1px 5px; color: var(--quiet); font: 11px/1.35 var(--sans) }
+.search-trigger kbd { margin-left: 54px }
+.jump-help { display: flex; gap: 18px; padding: 11px 18px; border-top: 1px solid var(--line); color: var(--muted); font-size: 12px; background: var(--field) }
+.jump-help kbd { margin-right: 5px }
+.jump-links a[aria-current]::after { content: 'Current'; margin-left: auto; font-size: 12px; color: var(--brand) }
+.jump-links a:focus-visible { outline-offset: -2px }
+.jump-links a[hidden] { display: none }
+:root[data-theme=light] .sun, :root:not([data-theme=light]) .moon, .nav-scrim, .side-nav .menu-button, .app-bar .menu-button { display: none }
+#jump-menu { margin: 14vh auto; background: var(--panel); color: var(--ink); width: min(500px,92vw); padding: 0; max-height: 72dvh; border: 1px solid var(--edge); box-shadow: 0 18px 80px #0005; border-radius: 12px }
+#jump-menu::backdrop { background: #07090f99 }
+.jump-input { position: sticky; top: 0; padding: 0 18px; color: var(--muted); background: var(--panel); border-bottom: 1px solid var(--line) }
+.jump-input input { flex: 1; padding: 16px 0; outline: none; color: var(--ink) }
+.jump-links { padding: 7px }
+.jump-links a:not([hidden]), .jump-links p { padding: 9px 12px; border-radius: 6px; color: var(--secondary) }
+.jump-links .glyph { color: var(--muted) }
+.jump-links a:is(:hover,:focus-visible), .jump-input:focus-within + .jump-links a:nth-child(1 of :not([hidden])) { background: var(--raised); color: var(--ink) }
+@media (min-width:861px) {
+  :root[data-compact=true] { --nav-size: 64px }
+  [data-compact=true] .side-nav :is(span,h2,.wordmark a,#loopback-lock-indicator) { display: none }
+  [data-compact=true] .side-nav :is(.wordmark,a,.side-foot) { padding-inline: 0; justify-content: center; position: relative }
+  [data-compact=true] .side-nav nav :is(i,b) { position: absolute; right: 1px; top: 2px }
+}
+@media (max-width:860px) {
+  .signed-in { padding-left: 0 }
+  .side-nav .menu-button, .app-bar .menu-button { display: flex }
+  .side-nav, .side-nav .collapse-nav, .crumb, .search-trigger :is(span,kbd) { display: none }
+  .open .side-nav { display: flex; width: min(282px,86vw) }
+  .open .nav-scrim { display: block; position: fixed; inset: 0; background: #07090f99; z-index: 40 }
+  body:has(#console-shell.open) { overflow: hidden }
+  .app-bar { height: 52px; gap: 7px; padding: 0 12px }
+  .app-bar .search-trigger { background: none; border: 0 }
+  .app-bar .search-trigger .glyph { width: 18px }
+  .side-nav nav a, #compose-link { min-height: 45px }
+  .jump-help { display: none }
+  #jump-menu { margin-top: 6dvh; max-height: 86dvh }
+  .jump-links a:not([hidden]), .jump-input button { min-height: 44px }
+  .jump-input { z-index: 1 }
+  #main-content { padding-top: 22px }
+}

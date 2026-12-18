@@ -1,0 +1,276 @@
+<.page_header>
+  History
+  <:actions>
+    <.link navigate={~p"/runs/new"} class="btn btn-primary"><.icon name={:plus} />New run</.link>
+  </:actions>
+</.page_header>
+
+<div class="archive-index">
+  <section id="history-filters-section" aria-label="Filter history">
+    <form id="history-filter-form" phx-change="filter_runs" phx-submit="filter_runs">
+      <div>
+        <label for="filter-query" class="block text-xs font-medium text-slate-700">
+          Search
+        </label>
+        <input
+          id="filter-query"
+          type="text"
+          name="query"
+          value={@filters["query"]}
+          phx-debounce="250"
+          placeholder="Goal, PR, ref or run ID"
+          class="beam-field mt-1 text-xs"
+        />
+      </div>
+
+      <div>
+        <label for="filter-project" class="block text-xs font-medium text-slate-700">
+          Project
+        </label>
+        <select
+          id="filter-project"
+          name="project_id"
+          class="beam-field mt-1 text-xs"
+        >
+          <option value="">All projects</option>
+          <option
+            :for={proj <- @projects}
+            value={proj.id}
+            selected={@filters["project_id"] == proj.id}
+          >
+            {proj.name}
+          </option>
+        </select>
+      </div>
+
+      <div>
+        <label for="filter-risk" class="block text-xs font-medium text-slate-700">
+          Risk
+        </label>
+        <select
+          id="filter-risk"
+          name="risk_category"
+          class="beam-field mt-1 text-xs"
+        >
+          <option value="">All risks</option>
+          <option value="routine" selected={@filters["risk_category"] == "routine"}>
+            routine
+          </option>
+          <option value="complex" selected={@filters["risk_category"] == "complex"}>
+            complex
+          </option>
+          <option value="critical" selected={@filters["risk_category"] == "critical"}>
+            critical
+          </option>
+        </select>
+      </div>
+
+      <div>
+        <label for="filter-status" class="block text-xs font-medium text-slate-700">
+          Status
+        </label>
+        <select
+          id="filter-status"
+          name="status"
+          class="beam-field mt-1 text-xs"
+        >
+          <option value="">All statuses</option>
+          <option
+            :for={
+              st <-
+                ~w(completed failed cancelled running paused blocked awaiting_review planning initializing)
+            }
+            value={st}
+            selected={@filters["status"] == st}
+          >
+            {st}
+          </option>
+        </select>
+      </div>
+
+      <div class="flex items-end gap-2">
+        <.button type="submit" variant={:secondary} class="px-3 py-1.5 text-xs">
+          Filter
+        </.button>
+        <.button
+          id="clear-history-filters-btn"
+          type="button"
+          variant={:secondary}
+          phx-click="clear_filters"
+          class="px-3 py-1.5 text-xs"
+        >
+          Reset
+        </.button>
+      </div>
+    </form>
+  </section>
+
+  <%!-- Run Archive List --%>
+  <section id="history-runs-table-section">
+    <%= if @runs == [] do %>
+      <.card>
+        <div class="archive-empty">
+          <.icon name={:history} />
+          <%= if filters_active?(@filters) do %>
+            <p>No runs match the current filters.</p>
+            <button type="button" class="btn btn-secondary" phx-click="clear_filters">Clear filters</button>
+          <% else %>
+            <p>No recorded runs yet.</p>
+            <.link class="btn btn-secondary" navigate={~p"/runs/new"}>Create a run</.link>
+          <% end %>
+        </div>
+      </.card>
+    <% else %>
+      <.card class="overflow-hidden">
+        <div class="overflow-x-auto">
+          <table class="min-w-full divide-y divide-slate-200 text-left text-xs">
+            <thead class="bg-slate-50 text-[11px] font-semibold uppercase tracking-wider text-slate-600">
+              <tr>
+                <th scope="col" class="px-3 py-2.5">Run</th>
+                <th scope="col" class="px-3 py-2.5">Status / risk</th>
+                <th scope="col" class="px-3 py-2.5">Commits</th>
+                <th scope="col" class="px-3 py-2.5">Opus</th>
+                <th scope="col" class="px-3 py-2.5">Credits</th>
+                <th scope="col" class="px-3 py-2.5">Time (UTC)</th>
+                <th scope="col" class="px-3 py-2.5 text-right">Inspect</th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-slate-200 bg-white">
+              <%= for run <- @runs do %>
+                <% proj = Map.get(@projects_by_id, run.project_id) %>
+                <tr id={"history-run-row-#{run.id}"} class="align-top hover:bg-slate-50/70">
+                  <td>
+                    <.link class="run-title" navigate={~p"/history/#{run.id}"}>{run.goal}</.link>
+                    <div class="archive-meta">
+                      {(proj && proj.name) || short_id(run.project_id)} · {short_id(run.id)} · {run.mode}
+                    </div>
+                    <p
+                      :if={non_blank(run.pr_url) || non_blank(run.pr_ref)}
+                      class="mt-1 break-all font-mono text-[11px] text-sky-800"
+                    >
+                      {run.pr_ref || run.pr_url}
+                    </p>
+                  </td>
+
+                  <td class="whitespace-nowrap px-3 py-3 space-y-1">
+                    <div>
+                      <.status_badge tone={run_status_tone(run.status)}>
+                        {run.status}
+                      </.status_badge>
+                    </div>
+                    <div>
+                      <.status_badge tone={risk_tone(run.risk_category)}>
+                        {run.risk_category}
+                      </.status_badge>
+                    </div>
+                  </td>
+
+                  <td class="whitespace-nowrap px-3 py-3 space-y-1">
+                    <div>
+                      <.sha_badge
+                        id={"history-row-base-sha-#{run.id}"}
+                        label="base"
+                        sha={run.base_commit_sha}
+                      />
+                    </div>
+                    <div>
+                      <.sha_badge
+                        id={"history-row-cand-sha-#{run.id}"}
+                        label={if(run.candidate_commit_sha, do: "cand", else: "head")}
+                        sha={run.candidate_commit_sha || run.head_commit_sha}
+                      />
+                    </div>
+                  </td>
+
+                  <td class="whitespace-nowrap px-3 py-3 font-mono text-[11px] text-slate-800">
+                    {run.opus_turns_spent} / {run.opus_turn_allowance}
+                    <span :if={run.opus_turns_reserved > 0} class="text-amber-700">
+                      (+{run.opus_turns_reserved} res)
+                    </span>
+                  </td>
+
+                  <td class="whitespace-nowrap px-3 py-3 font-mono text-[11px] text-slate-800">
+                    <div>{format_credits(run.credits_reported_total_micros)}</div>
+                    <div :if={run.metering_delayed} class="text-amber-700">delayed</div>
+                  </td>
+
+                  <td class="whitespace-nowrap px-3 py-3 font-mono text-[11px] text-slate-600">
+                    <div>{format_utc(run.started_at || run.inserted_at)}</div>
+                    <div :if={run.completed_at}>done {format_utc(run.completed_at)}</div>
+                  </td>
+
+                  <td class="whitespace-nowrap px-3 py-3 text-right">
+                    <div class="flex flex-col items-end gap-1">
+                      <.link
+                        navigate={"/history/#{run.id}"}
+                        class="text-link"
+                      >
+                        Inspect &amp; Rerun
+                      </.link>
+                      <.link
+                        navigate={"/runs/#{run.id}/review"}
+                        class="text-link"
+                      >
+                        Review
+                      </.link>
+                    </div>
+                  </td>
+                </tr>
+              <% end %>
+            </tbody>
+          </table>
+        </div>
+
+        <%!-- Pagination Footer --%>
+        <% range_start = (@page - 1) * @per_page + 1 %>
+        <% range_end = min(@page * @per_page, @total_runs_count) %>
+        <nav
+          id="history-pagination"
+          aria-label="Run history pagination"
+          class="archive-pager"
+        >
+          <span class="font-mono tabular-nums">
+            Showing {range_start}–{range_end} of {@total_runs_count} run(s) · Page {@page} of {@total_pages}
+          </span>
+          <div class="flex items-center gap-2">
+            <%= if @page > 1 do %>
+              <.link
+                id="history-prev-page"
+                patch={history_index_path(@filters, @page - 1)}
+                class="inline-flex items-center rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-800 transition-[background-color,transform] duration-150 ease-out hover:bg-slate-50 active:scale-[0.97] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900"
+              >
+                &larr; Prev
+              </.link>
+            <% else %>
+              <span
+                id="history-prev-page-disabled"
+                aria-disabled="true"
+                class="inline-flex cursor-not-allowed items-center rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-medium text-slate-500"
+              >
+                &larr; Prev
+              </span>
+            <% end %>
+
+            <%= if @page < @total_pages do %>
+              <.link
+                id="history-next-page"
+                patch={history_index_path(@filters, @page + 1)}
+                class="inline-flex items-center rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-800 transition-[background-color,transform] duration-150 ease-out hover:bg-slate-50 active:scale-[0.97] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900"
+              >
+                Next &rarr;
+              </.link>
+            <% else %>
+              <span
+                id="history-next-page-disabled"
+                aria-disabled="true"
+                class="inline-flex cursor-not-allowed items-center rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-medium text-slate-500"
+              >
+                Next &rarr;
+              </span>
+            <% end %>
+          </div>
+        </nav>
+      </.card>
+    <% end %>
+  </section>
+</div>

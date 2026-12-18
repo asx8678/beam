@@ -32,7 +32,7 @@ defmodule Beam.Git.CLI do
     "advice.detachedHead=false"
   ]
 
-  @credential_env_regex ~r/(GIT_ASKPASS|SSH_ASKPASS|GIT_CREDENTIAL|GIT_SSH|SSH_AUTH_SOCK|SSH_AGENT_PID|GITHUB_TOKEN|GH_TOKEN|GITLAB_TOKEN|BITBUCKET_TOKEN|AZURE_DEVOPS_PAT|ADO_PAT|OPERATOR_TOKEN|BEAM_SECRET|ACCESS_TOKEN|AUTH_TOKEN|API_TOKEN|PRIVATE_KEY|PASSWORD|PASSWD)/i
+  @credential_env_regex ~r/(GIT_ASKPASS|SSH_ASKPASS|GIT_CREDENTIAL|GIT_SSH|SSH_AUTH_SOCK|SSH_AGENT_PID|GITHUB_TOKEN|GH_TOKEN|GITLAB_TOKEN|BITBUCKET_TOKEN|AZURE_DEVOPS_PAT|ADO_PAT|OPERATOR_TOKEN|BEAM_SECRET|ACCESS_TOKEN|AUTH_TOKEN|API_TOKEN|PRIVATE_KEY|PASSWORD|PASSWD|^GIT_CONFIG_)/i
 
   @doc """
   Returns true when `sha` is a valid full immutable 40-char SHA-1 or 64-char
@@ -112,10 +112,10 @@ defmodule Beam.Git.CLI do
         |> Enum.filter(fn {k, _v} -> Regex.match?(@credential_env_regex, k) end)
         |> Enum.map(fn {k, _v} -> {String.to_charlist(k), false} end)
       else
-        # Even for local mutating ops, never leak operator/connector tokens
+        # Even for local mutating ops, never leak operator/connector tokens or host GIT_CONFIG_* overrides
         System.get_env()
         |> Enum.filter(fn {k, _v} ->
-          Regex.match?(~r/(AZURE_DEVOPS_PAT|ADO_PAT|OPERATOR_TOKEN|BEAM_SECRET)/i, k)
+          Regex.match?(~r/(AZURE_DEVOPS_PAT|ADO_PAT|OPERATOR_TOKEN|BEAM_SECRET|^GIT_CONFIG_)/i, k)
         end)
         |> Enum.map(fn {k, _v} -> {String.to_charlist(k), false} end)
       end
@@ -132,6 +132,7 @@ defmodule Beam.Git.CLI do
     forced = [
       {~c"GIT_TERMINAL_PROMPT", ~c"0"},
       {~c"GIT_CONFIG_NOSYSTEM", ~c"1"},
+      {~c"GIT_CONFIG_GLOBAL", ~c"/dev/null"},
       {~c"LC_ALL", ~c"C"}
     ]
 
@@ -203,7 +204,9 @@ defmodule Beam.Git.CLI do
   end
 
   defp kill_os_pid(os_pid) when is_integer(os_pid) and os_pid > 0 do
-    kill_exe = if File.exists?(@kill_bin), do: @kill_bin, else: System.find_executable("kill") || "kill"
+    kill_exe =
+      if File.exists?(@kill_bin), do: @kill_bin, else: System.find_executable("kill") || "kill"
+
     _ = System.cmd(kill_exe, ["-KILL", "#{os_pid}"], stderr_to_stdout: true)
     :ok
   rescue

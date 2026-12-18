@@ -23,6 +23,7 @@ defmodule Beam.Schemas.CreditLedgerEntry do
     :run_id,
     :task_id,
     :attempt_id,
+    :acp_session_id,
     :budget_reservation_id,
     :model_id,
     :effort_level,
@@ -37,6 +38,7 @@ defmodule Beam.Schemas.CreditLedgerEntry do
     belongs_to :run, Beam.Schemas.Run
     belongs_to :task, Beam.Schemas.Task
     belongs_to :attempt, Beam.Schemas.TaskAttempt
+    belongs_to :acp_session, Beam.Schemas.ACPSession
     belongs_to :budget_reservation, Beam.Schemas.BudgetReservation
 
     field :model_id, :string

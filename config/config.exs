@@ -4,17 +4,13 @@ config :beam,
   ecto_repos: [Beam.Repo],
   generators: [timestamp_type: :utc_datetime_usec, binary_id: true]
 
-# Adapter seams (overridden per environment in dev.exs / test.exs / runtime.exs)
+# Single-source adapter seams (overridden per environment in dev.exs / test.exs / runtime.exs)
 config :beam,
   acp_client: Beam.ACP.KiroPort,
-  sandbox_runner: Beam.Sandbox.Runners.BlockedLocal,
-  connector_source: Beam.Connectors.FakeAzureDevOps,
-  git_publisher: Beam.Git.FakeProvider
-
-config :beam, Beam.ACP.Client, adapter: Beam.ACP.KiroPort
-config :beam, Beam.Sandbox.Runner, adapter: Beam.Sandbox.Runners.BlockedLocal
-config :beam, Beam.Connectors.Source, adapter: Beam.Connectors.FakeAzureDevOps
-config :beam, Beam.Git.Publisher, adapter: Beam.Git.FakeProvider
+  sandbox_runner: Beam.Sandbox.Runners.LinuxWorker,
+  connector_source: Beam.UnconfiguredProvider,
+  git_publisher: Beam.UnconfiguredProvider,
+  preflight_probe_acp_default: true
 
 # Endpoint base configuration (loopback IP & check_origin enforced per env + runtime.exs)
 config :beam, BeamWeb.Endpoint,
@@ -53,5 +49,14 @@ config :logger, :default_formatter,
   metadata: [:request_id]
 
 config :phoenix, :json_library, Jason
+
+config :phoenix, :filter_parameters, [
+  "password",
+  "token",
+  "secret",
+  "pat",
+  "authorization",
+  "api_key"
+]
 
 import_config "#{config_env()}.exs"

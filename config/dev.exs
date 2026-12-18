@@ -37,16 +37,12 @@ config :beam, BeamWeb.Endpoint,
 # Fail-closed sandbox default in dev (never run project tests directly on macOS host)
 config :beam,
   acp_client: Beam.ACP.KiroPort,
-  sandbox_runner: Beam.Sandbox.Runners.BlockedLocal,
-  connector_source: Beam.Connectors.FakeAzureDevOps,
-  git_publisher: Beam.Git.FakeProvider,
+  sandbox_runner: Beam.Sandbox.Runners.LinuxWorker,
+  connector_source: Beam.UnconfiguredProvider,
+  git_publisher: Beam.UnconfiguredProvider,
+  preflight_probe_acp_default: true,
   state_dir: Path.expand("../.beam_state/dev", __DIR__),
   data_dir: Path.expand("../priv/data/dev", __DIR__)
-
-config :beam, Beam.ACP.Client, adapter: Beam.ACP.KiroPort
-config :beam, Beam.Sandbox.Runner, adapter: Beam.Sandbox.Runners.BlockedLocal
-config :beam, Beam.Connectors.Source, adapter: Beam.Connectors.FakeAzureDevOps
-config :beam, Beam.Git.Publisher, adapter: Beam.Git.FakeProvider
 
 config :logger, :default_formatter, format: "[$level] $message\n"
 config :phoenix, :stacktrace_depth, 20

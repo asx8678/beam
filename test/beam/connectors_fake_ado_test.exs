@@ -62,7 +62,9 @@ defmodule Beam.ConnectorsFakeAdoTest do
     assert desc.what_test_receives ==
              "One read-only fixture. No token, repository access or external connection."
 
-    assert desc.request_url =~ "https://dev.azure.com/Demo/Shop/_apis/git/repositories/fixtures/items"
+    assert desc.request_url =~
+             "https://dev.azure.com/Demo/Shop/_apis/git/repositories/fixtures/items"
+
     assert desc.request_url =~ "versionDescriptor.versionType=commit"
     assert desc.request_url =~ "versionDescriptor.version=#{@pinned_sha}"
     assert desc.request_url =~ "api-version=7.1"
@@ -109,7 +111,11 @@ defmodule Beam.ConnectorsFakeAdoTest do
              Source.fetch_pinned(spec, external_action_id: "ext-action-1")
 
     assert FakeAzureDevOps.fetch_count() == 1
-    assert FakeAzureDevOps.fetch_count({"Demo", "Shop", "fixtures", @pinned_sha, "/checkout/order.json"}) == 1
+
+    assert FakeAzureDevOps.fetch_count(
+             {"Demo", "Shop", "fixtures", @pinned_sha, "/checkout/order.json"}
+           ) == 1
+
     assert FakeAzureDevOps.fetch_count(spec) == 1
 
     expected_sha256 = :crypto.hash(:sha256, @sample_json) |> Base.encode16(case: :lower)
@@ -201,7 +207,8 @@ defmodule Beam.ConnectorsFakeAdoTest do
         Source.fetch_pinned(spec, external_action_id: action_id)
       end)
 
-    assert_receive {:DOWN, ^ref, :process, ^pid, {:crash_after_fetch_before_db_commit, ^action_id, receipt_path}},
+    assert_receive {:DOWN, ^ref, :process, ^pid,
+                    {:crash_after_fetch_before_db_commit, ^action_id, receipt_path}},
                    2_000
 
     assert File.exists?(receipt_path)
@@ -213,7 +220,10 @@ defmodule Beam.ConnectorsFakeAdoTest do
 
     assert reconciled.reconciled_from_receipt == true
     assert reconciled.external_action_id == action_id
-    assert reconciled.content_sha256 == (:crypto.hash(:sha256, @sample_json) |> Base.encode16(case: :lower))
+
+    assert reconciled.content_sha256 ==
+             :crypto.hash(:sha256, @sample_json) |> Base.encode16(case: :lower)
+
     assert FakeAzureDevOps.fetch_count() == 1
 
     # Tampered fixture file fails integrity verification instead of silently trusting or re-fetching
@@ -224,5 +234,69 @@ defmodule Beam.ConnectorsFakeAdoTest do
              Source.reconcile_receipt(action_id, fixtures_dir: fixtures_dir)
 
     assert FakeAzureDevOps.fetch_count() == 1
+  end
+
+  test "enforces hard 10 MiB max_bytes ceiling and rejects tampered receipt paths, symlinks, and target_params drift",
+       %{spec: spec, fixtures_dir: fixtures_dir} do
+    # 1. Hard upper max_bytes ceiling (10 MiB)
+    over_limit = Source.hard_max_bytes() + 1
+
+    assert {:error, {:max_bytes_exceeded, %{requested: ^over_limit}}} =
+             Source.normalize_spec(%{spec | max_bytes: over_limit})
+
+    assert {:error, {:max_bytes_exceeded, _}} =
+             Source.validate_payload("{}", %{spec | max_bytes: over_limit})
+
+    # 2. Create a valid receipt then tamper with it in multiple ways
+    assert :ok = FakeAzureDevOps.put_fixture(spec, @sample_json)
+
+    assert {:ok, %FetchResult{} = res} =
+             Source.fetch_pinned(spec, external_action_id: "ext-tamper-1")
+
+    # Matching target_params succeeds
+    assert {:ok, %FetchResult{reconciled_from_receipt: true}} =
+             Source.reconcile_receipt("ext-tamper-1",
+               fixtures_dir: fixtures_dir,
+               target_params: %{
+                 "resource_canonical" => Source.canonical_resource(spec),
+                 "max_bytes" => 1_048_576,
+                 "expected_format" => "json"
+               }
+             )
+
+    # Mismatched target_params (e.g. different path) fails closed
+    assert {:error, {:receipt_integrity_failed, :target_params_resource_mismatch}} =
+             Source.reconcile_receipt("ext-tamper-1",
+               fixtures_dir: fixtures_dir,
+               target_params: %{
+                 "resource_canonical" =>
+                   Map.put(Source.canonical_resource(spec), "path", "/other/file.json")
+               }
+             )
+
+    original_receipt = File.read!(res.receipt_path) |> Jason.decode!()
+
+    # 3. Tampered external fixture_path pointing outside fixtures_dir/<sha> MUST be rejected
+    tampered_path_receipt = Map.put(original_receipt, "fixture_path", "/etc/hosts")
+    File.write!(res.receipt_path, Jason.encode!(tampered_path_receipt))
+
+    assert {:error, {:receipt_integrity_failed, :tampered_fixture_path}} =
+             Source.reconcile_receipt("ext-tamper-1", fixtures_dir: fixtures_dir)
+
+    # 4. Tampered max_bytes exceeding hard 10 MiB ceiling MUST be rejected
+    tampered_max_receipt = Map.put(original_receipt, "max_bytes", over_limit)
+    File.write!(res.receipt_path, Jason.encode!(tampered_max_receipt))
+
+    assert {:error, {:receipt_integrity_failed, {:max_bytes_exceeded, _}}} =
+             Source.reconcile_receipt("ext-tamper-1", fixtures_dir: fixtures_dir)
+
+    # 5. Restore receipt, replace fixture file with a symlink -> MUST be rejected
+    File.write!(res.receipt_path, Jason.encode!(original_receipt))
+    File.chmod!(res.fixture_path, 0o600)
+    File.rm!(res.fixture_path)
+    File.ln_s!("/etc/hosts", res.fixture_path)
+
+    assert {:error, {:receipt_integrity_failed, {:fixture_not_regular_file, :symlink}}} =
+             Source.reconcile_receipt("ext-tamper-1", fixtures_dir: fixtures_dir)
   end
 end

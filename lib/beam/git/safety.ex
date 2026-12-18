@@ -49,7 +49,8 @@ defmodule Beam.Git.Safety do
   alias Beam.Git.Safety.Decision
 
   @default_prefix "beam/"
-  @default_patterns ["main", "master", "prod/*", "release/*"]
+  @mandatory_protected_patterns ["main", "master", "prod*", "production*", "release/*"]
+  @default_patterns @mandatory_protected_patterns
   @invalid_branch_chars_regex ~r/[\s~^:?*\[\\\x00-\x1f\x7f]/
 
   @doc """
@@ -154,7 +155,10 @@ defmodule Beam.Git.Safety do
         )
 
       true ->
-        case parse_patterns(Map.get(pol, "production_branch_patterns_json") || Map.get(pol, "production_branch_patterns")) do
+        case parse_patterns(
+               Map.get(pol, "production_branch_patterns_json") ||
+                 Map.get(pol, "production_branch_patterns")
+             ) do
           {:error, :invalid_patterns} ->
             blocked(
               :invalid_production_branch_patterns,
@@ -181,7 +185,8 @@ defmodule Beam.Git.Safety do
                  matched_patterns: matched,
                  message:
                    "Target branch #{inspect(target_branch)} matches protected/production pattern(s): #{Enum.join(matched, ", ")}.",
-                 remediation: "Choose a non-production branch under #{prefix} or deliver locally to #{local_branch}."
+                 remediation:
+                   "Choose a non-production branch under #{prefix} or deliver locally to #{local_branch}."
                }}
             else
               {:ok,
@@ -193,7 +198,8 @@ defmodule Beam.Git.Safety do
                  local_branch: local_branch,
                  pr_automation_reaches_prod: reachability,
                  matched_patterns: [],
-                 message: "Remote draft PR push to #{target_branch} passed production-reachability safety checks.",
+                 message:
+                   "Remote draft PR push to #{target_branch} passed production-reachability safety checks.",
                  remediation: nil
                }}
             end
@@ -229,9 +235,12 @@ defmodule Beam.Git.Safety do
   end
 
   @doc """
-  Parses `production_branch_patterns_json` (JSON string or list of strings).
-  Returns default patterns when `nil`, or `{:error, :invalid_patterns}` on
-  malformed JSON.
+  Parses `production_branch_patterns_json` (JSON string or list of strings) and
+  always merges mandatory baseline protected patterns (`main`, `master`,
+  `prod*`, `production*`, `release/*`) so an empty list `\"[]\"` can never
+  disable baseline protected-branch enforcement.
+
+  Returns `{:error, :invalid_patterns}` on malformed JSON.
   """
   @spec parse_patterns(nil | String.t() | [String.t()]) ::
           {:ok, [String.t()]} | {:error, :invalid_patterns}
@@ -239,7 +248,8 @@ defmodule Beam.Git.Safety do
 
   def parse_patterns(list) when is_list(list) do
     if Enum.all?(list, &is_binary/1) do
-      {:ok, list |> Enum.map(&String.trim/1) |> Enum.reject(&(&1 == ""))}
+      cleaned = list |> Enum.map(&String.trim/1) |> Enum.reject(&(&1 == ""))
+      {:ok, Enum.uniq(cleaned ++ @mandatory_protected_patterns)}
     else
       {:error, :invalid_patterns}
     end
@@ -324,7 +334,8 @@ defmodule Beam.Git.Safety do
   defp normalize_prefix(prefix) when is_binary(prefix) do
     trimmed = prefix |> String.trim() |> strip_heads_prefix()
 
-    if trimmed == "" or String.contains?(trimmed, "..") or Regex.match?(@invalid_branch_chars_regex, trimmed) do
+    if trimmed == "" or String.contains?(trimmed, "..") or
+         Regex.match?(@invalid_branch_chars_regex, trimmed) do
       nil
     else
       trimmed

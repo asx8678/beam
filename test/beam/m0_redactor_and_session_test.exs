@@ -46,19 +46,23 @@ defmodule Beam.M0RedactorAndSessionTest do
     assert byte_size(operator_token) >= 32
     assert String.length(meta.token_digest) == 64
 
-    assert :ok == LocalSession.verify_token(operator_token, dir)
+    assert {:ok, meta.token_digest} == LocalSession.verify_token(operator_token, dir)
     assert {:error, :invalid_token} == LocalSession.verify_token("wrong-token", dir)
     assert {:error, :invalid_token} == LocalSession.verify_token("", dir)
     assert {:error, :invalid_token} == LocalSession.verify_token(nil, dir)
 
     assert :ok == LocalSession.verify_token_digest(meta.token_digest, dir)
-    assert {:error, :invalid_session} == LocalSession.verify_token_digest(String.duplicate("0", 64), dir)
+
+    assert {:error, :invalid_session} ==
+             LocalSession.verify_token_digest(String.duplicate("0", 64), dir)
   end
 
-  test "Auth.authenticate_token, verify_session_digest, and authorize! enforce live token rotation", %{
-    state_dir: dir
-  } do
+  test "Auth.authenticate_token, verify_session_digest, and authorize! enforce live token rotation",
+       %{
+         state_dir: dir
+       } do
     token = LocalSession.read_operator_token(dir)
+
     assert {:ok, %Operator{id: "local_owner", role: :local_owner} = operator} =
              Auth.authenticate_token(token)
 
@@ -92,9 +96,10 @@ defmodule Beam.M0RedactorAndSessionTest do
     assert Redactor.redact("leaked old=#{token}") == "leaked old=[REDACTED]"
   end
 
-  test "Redactor scrubs operator.token, auth headers, PATs, env secrets, URL creds, and PEM keys", %{
-    state_dir: dir
-  } do
+  test "Redactor scrubs operator.token, auth headers, PATs, env secrets, URL creds, and PEM keys",
+       %{
+         state_dir: dir
+       } do
     token = LocalSession.read_operator_token(dir)
     secret_key_base = LocalSession.load_or_create_secret_key_base!(dir)
 
@@ -173,5 +178,98 @@ defmodule Beam.M0RedactorAndSessionTest do
     refute String.contains?(log_output, token)
     refute String.contains?(log_output, "abcdefgh12345678")
     assert String.contains?(log_output, "[REDACTED]")
+  end
+
+  test "Phoenix filter_parameters filters password, token, secret, pat, authorization, and api_key" do
+    params = %{
+      "password" => "super-secret-pw",
+      "token" => "tok-123456",
+      "secret" => "sec-123456",
+      "pat" => "pat-123456",
+      "authorization" => "Bearer xyz123",
+      "api_key" => "ak-999999",
+      "project_id" => "proj-1"
+    }
+
+    filtered = Phoenix.Logger.filter_values(params)
+
+    for key <- ["password", "token", "secret", "pat", "authorization", "api_key"] do
+      assert filtered[key] == "[FILTERED]"
+    end
+
+    assert filtered["project_id"] == "proj-1"
+  end
+
+  test "Redactor recursively redacts structs, case-insensitive bearer/basic/pat, bare TOKEN=/SECRET=/PAT=, and nested Logger meta, failing closed on filter errors" do
+    # 1. Exception struct and URI struct redaction (preserving DateTime intact)
+    now = DateTime.utc_now()
+
+    err = %RuntimeError{
+      message:
+        "auth failed: bearer lowerCaseToken999 TOKEN=bare_tok_123 SECRET=bare_sec_456 PAT=bare_pat_789"
+    }
+
+    redacted_err = Redactor.redact(err)
+    assert %RuntimeError{} = redacted_err
+    refute redacted_err.message =~ "lowerCaseToken999"
+    refute redacted_err.message =~ "bare_tok_123"
+    refute redacted_err.message =~ "bare_sec_456"
+    refute redacted_err.message =~ "bare_pat_789"
+    assert redacted_err.message =~ "[REDACTED]"
+
+    # Bare env pattern must not corrupt non-secret keys like token_digest= or COMPAT=
+    safe_str = "token_digest=#{String.duplicate("a", 64)} COMPAT=enabled"
+    assert Redactor.redact(safe_str) == safe_str
+
+    # URI userinfo and MapSet redaction
+    uri = URI.parse("https://alice:topsecretpass@dev.azure.com/org/proj")
+    redacted_uri = Redactor.redact(uri)
+    assert %URI{userinfo: "[REDACTED]"} = redacted_uri
+    assert Redactor.redact(now) == now
+
+    # Custom struct with sensitive field keys and nested maps
+    op_struct = %Operator{
+      id: "local_owner",
+      session_id: "sess-1",
+      role: :local_owner,
+      token_digest: String.duplicate("b", 64)
+    }
+
+    assert Redactor.redact(op_struct) == op_struct
+
+    # 2. Nested Logger metadata (including :crash_reason struct inside tuple)
+    event = %{
+      level: :error,
+      msg: {:report, %{reason: %RuntimeError{message: "basic dXNlcjpzZWNyZXQxMjM="}}},
+      meta: %{
+        crash_reason:
+          {%RuntimeError{message: "PAT=crash_pat_value_999"}, [{__MODULE__, :test, 0, []}]},
+        nested: %{"api_key" => "secret_api_key_val", "info" => "pat inlinePatVal12345"}
+      }
+    }
+
+    filtered = Redactor.logger_filter(event, [])
+    {:report, %{reason: %RuntimeError{message: report_msg}}} = filtered.msg
+    refute report_msg =~ "dXNlcjpzZWNyZXQxMjM="
+    assert report_msg =~ "[REDACTED]"
+
+    {%RuntimeError{message: crash_msg}, _st} = filtered.meta.crash_reason
+    refute crash_msg =~ "crash_pat_value_999"
+    assert crash_msg =~ "[REDACTED]"
+    assert filtered.meta.nested["api_key"] == "[REDACTED]"
+    refute filtered.meta.nested["info"] =~ "inlinePatVal12345"
+
+    # 3. Fail-closed logger_filter on unexpected exception (never leaks raw event)
+    malformed_event = %{
+      level: :error,
+      msg: {:string, "SUPER_SECRET_SHOULD_NOT_LEAK"},
+      meta: :not_a_map
+    }
+
+    failed_closed = Redactor.logger_filter(malformed_event, [])
+    {:string, fallback_msg} = failed_closed.msg
+    refute fallback_msg =~ "SUPER_SECRET_SHOULD_NOT_LEAK"
+    assert fallback_msg =~ "REDACTED_LOG_EVENT"
+    assert failed_closed.meta[:redactor_filter_error] == true
   end
 end

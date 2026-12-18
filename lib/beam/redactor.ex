@@ -43,9 +43,9 @@ defmodule Beam.Redactor do
   @pem_regex ~r/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/m
   @auth_header_regex ~r/\b((?:Proxy-)?Authorization\s*:\s*)(?:Bearer|Basic|Token|PAT|Digest)\s+[^\r\n]+/i
   @cookie_header_regex ~r/\b((?:Set-)?Cookie\s*:\s*)[^\r\n]+/i
-  @bearer_inline_regex ~r/\b(Bearer|Basic|PAT)\s+[A-Za-z0-9._~+\/=-]{8,}/
+  @bearer_inline_regex ~r/\b(Bearer|Basic|PAT)\s+[A-Za-z0-9._~+\/=-]{8,}/i
   @url_creds_regex ~r/([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)([^:@\/\s]+):([^@\/\s]+)@/
-  @env_secret_regex ~r/\b([A-Z0-9_]*(?:API_KEY|API_TOKEN|ACCESS_TOKEN|REFRESH_TOKEN|AUTH_TOKEN|OPERATOR_TOKEN|KIRO_TOKEN|SECRET_KEY_BASE|SECRET_KEY|CLIENT_SECRET|PRIVATE_KEY|PASSWORD|PASSWD|AZURE_DEVOPS_PAT|ADO_PAT|_PAT|_SECRET|_TOKEN)\s*[:=]\s*)(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s,;'"}\]]+)/i
+  @env_secret_regex ~r/\b((?:[A-Z0-9_]+(?:_PAT|_SECRET|_TOKEN)|[A-Z0-9_]*(?:API_KEY|API_TOKEN|ACCESS_TOKEN|REFRESH_TOKEN|AUTH_TOKEN|OPERATOR_TOKEN|KIRO_TOKEN|SECRET_KEY_BASE|SECRET_KEY|CLIENT_SECRET|PRIVATE_KEY|PASSWORD|PASSWD|AZURE_DEVOPS_PAT|ADO_PAT)|PAT|SECRET|TOKEN)\s*[:=]\s*)(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s,;'"}\]]+)/i
   @known_token_regex ~r/\b(?:ghp_[A-Za-z0-9]{20,}|gho_[A-Za-z0-9]{20,}|ghu_[A-Za-z0-9]{20,}|ghs_[A-Za-z0-9]{20,}|ghr_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}|sk-[A-Za-z0-9_-]{20,}|xox[baprs]-[A-Za-z0-9-]{10,})\b/
 
   # ---------------------------------------------------------------------------
@@ -152,8 +152,33 @@ defmodule Beam.Redactor do
     |> scrub_patterns()
   end
 
+  def redact(%DateTime{} = dt), do: dt
+  def redact(%NaiveDateTime{} = dt), do: dt
+  def redact(%Date{} = d), do: d
+  def redact(%Time{} = t), do: t
+  def redact(%Regex{} = re), do: re
+
+  def redact(%MapSet{} = set) do
+    set
+    |> MapSet.to_list()
+    |> Enum.map(&redact/1)
+    |> MapSet.new()
+  end
+
+  def redact(%URI{} = uri) do
+    uri
+    |> redact_struct_fields()
+    |> then(fn redacted ->
+      if is_binary(redacted.userinfo) and redacted.userinfo != "" do
+        %{redacted | userinfo: @replacement}
+      else
+        redacted
+      end
+    end)
+  end
+
   def redact(%_{} = struct) do
-    struct
+    redact_struct_fields(struct)
   end
 
   def redact(map) when is_map(map) do
@@ -239,17 +264,30 @@ defmodule Beam.Redactor do
   # ---------------------------------------------------------------------------
 
   @doc false
-  def logger_filter(%{msg: msg, meta: meta} = log_event, _opts) do
-    %{
-      log_event
-      | msg: redact_logger_msg(msg),
-        meta: redact_logger_meta(meta)
-    }
+  def logger_filter(%{msg: msg} = log_event, _opts) do
+    meta = Map.get(log_event, :meta, %{})
+
+    log_event
+    |> Map.put(:msg, redact_logger_msg(msg))
+    |> Map.put(:meta, redact_logger_meta(meta))
   rescue
-    _ -> log_event
+    _ ->
+      %{
+        level: Map.get(log_event, :level, :error),
+        msg: {:string, "[REDACTED_LOG_EVENT: redactor_filter_error]"},
+        meta: safe_fallback_meta(Map.get(log_event, :meta))
+      }
   end
 
-  def logger_filter(log_event, _opts), do: log_event
+  def logger_filter(log_event, _opts) when is_map(log_event) do
+    %{
+      level: Map.get(log_event, :level, :error),
+      msg: {:string, "[REDACTED_LOG_EVENT]"},
+      meta: safe_fallback_meta(Map.get(log_event, :meta))
+    }
+  end
+
+  def logger_filter(_log_event, _opts), do: :stop
 
   defp redact_logger_msg({:string, chardata}) do
     {:string, chardata |> IO.chardata_to_string() |> redact()}
@@ -270,22 +308,43 @@ defmodule Beam.Redactor do
 
     {:string, formatted}
   rescue
-    _ -> {format, Enum.map(args, &redact/1)}
+    _ -> {:string, "[REDACTED_LOG_MESSAGE]"}
   end
 
-  defp redact_logger_msg(other), do: other
+  defp redact_logger_msg(_other), do: {:string, "[REDACTED_LOG_MESSAGE]"}
 
   defp redact_logger_meta(meta) when is_map(meta) do
     Map.new(meta, fn {k, v} ->
-      cond do
-        sensitive_key?(k) -> {k, @replacement}
-        is_binary(v) -> {k, redact(v)}
-        true -> {k, v}
+      if sensitive_key?(k) do
+        {k, @replacement}
+      else
+        {k, redact(v)}
       end
     end)
   end
 
-  defp redact_logger_meta(meta), do: meta
+  defp safe_fallback_meta(meta) when is_map(meta) do
+    meta
+    |> Map.take([:time, :pid, :gl, :erl_level, :domain])
+    |> Map.put(:redactor_filter_error, true)
+  end
+
+  defp safe_fallback_meta(_), do: %{redactor_filter_error: true}
+
+  defp redact_struct_fields(struct) do
+    struct
+    |> Map.from_struct()
+    |> Enum.reduce(struct, fn {k, v}, acc ->
+      redacted_val =
+        if sensitive_key?(k) do
+          @replacement
+        else
+          redact(v)
+        end
+
+      Map.put(acc, k, redacted_val)
+    end)
+  end
 
   # ---------------------------------------------------------------------------
   # Internal Scrubbing Helpers

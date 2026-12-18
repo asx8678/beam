@@ -1,0 +1,74 @@
+.monitor { display: grid; gap: 20px; grid-template-columns: minmax(0,1fr) }
+.monitor .page-heading { margin-bottom: 2px }
+.monitor .page-heading > :first-child { flex-basis: 162px }
+.monitor .page-actions, .monitor form { max-width: 100%; min-width: 0 }
+.monitor select { width: min(310px,50vw); text-overflow: ellipsis }
+.monitor-link { display: inline-flex; align-items: center; gap: 5px; color: var(--brand); font-size: 13px; font-weight: 500 }
+.monitor-link:hover { text-decoration: underline; text-underline-offset: 3px }
+.monitor-link .glyph { width: 14px }
+.monitor-panel { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; min-width: 0 }
+.monitor-split { display: grid; grid-template-columns: minmax(0,1.65fr) minmax(310px,1fr); gap: 20px; align-items: start }
+.monitor-row, .monitor-agent { display: flex; gap: 12px; align-items: center; justify-content: space-between; flex-wrap: wrap; border-bottom: 1px solid var(--hair); padding: 13px 18px; font-size: 13px }
+.monitor-row > div { min-width: 0 }
+.monitor-row:last-child,.monitor-agent:last-child { border-bottom: none }
+.monitor-row h2 { display: flex; align-items: center; gap: 9px; font-size: 14px }
+.monitor-row h2 .glyph { color: var(--muted) }
+.monitor-panel > .monitor-row:first-child { min-height: 52px }
+.monitor-panel > .monitor-row:has(h2) { background: var(--field) }
+.monitor-panel > .monitor-row strong { font-variant-numeric: tabular-nums }
+.monitor-panel > p.monitor-empty { padding-block: 24px; text-align: center; font-size: 13px }
+.monitor-panel > a:is(.monitor-row,.monitor-agent):hover { background: var(--raised) }
+.monitor-panel strong { font-weight: 550 }
+.monitor-summary { background: var(--panel); border-radius: var(--radius); border: 1px solid var(--line); overflow: hidden }
+.monitor-summary > .monitor-row { padding: 18px 21px; flex-wrap: nowrap; border-color: var(--line) }
+.monitor-summary h2 { font-size: clamp(17px,1.6vw,21px); line-height: 1.4; text-wrap: pretty }
+.monitor-summary .monitor-link { flex: none }
+.monitor-meta { display: flex; align-items: center; gap: 10px; margin-bottom: 7px; font-family: var(--mono) }
+.monitor-stats { background: var(--field); display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); padding: 18px 0; row-gap: 17px }
+.monitor-stats dt { font-weight: 510 }
+.monitor-stats dd small { color: var(--quiet) }
+.monitor-stats div { border-left: 1px solid var(--line); padding: 0 22px }
+.monitor-stats div:first-child { border-left: 0 }
+.monitor-stats dd { display: flex; gap: 7px; align-items: baseline; flex-wrap: wrap; font-size: clamp(20px,2vw,25px); font-weight: 570; letter-spacing: -.035em; margin-top: 4px; line-height: 1.35 }
+.monitor-stats progress { width: clamp(45px,5vw,88px); align-self: center; margin-left: 4px; height: 5px }
+.monitor dt,.monitor-meta,.monitor small,.monitor time,.monitor-empty,.monitor-panel > p { color: var(--muted); font-size: 12px; font-weight: 400; letter-spacing: 0 }
+.monitor :is(time,dd,.monitor-agent) { font-variant-numeric: tabular-nums }
+.monitor small { display: block; margin-top: 3px }
+.monitor-agent { display: grid; grid-template-columns: minmax(100px,1fr) minmax(105px,1.65fr) auto; gap: 15px }
+.monitor-agent > div:last-child { text-align: right; color: var(--secondary) }
+.monitor-agent .signal { margin-right: 6px }
+.monitor-agent small { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden }
+.monitor-panel > p, .monitor-alert { padding: 14px 18px }
+.monitor .monitor-alert { color: var(--warning); background: var(--color-amber-50); border-radius: 8px; font-size: 13px }
+.monitor-panel > progress { display: block; width: calc(100% - 36px); margin: 18px auto 0; height: 7px }
+.monitor .event-line { position: relative; padding-left: 37px; border: none; align-items: baseline }
+.event-line::before, .event-line:not(:last-child)::after { content: ''; position: absolute; left: 19px; top: 19px }
+.event-line::before { width: 7px; height: 7px; border-radius: 50%; background: var(--quiet) }
+.monitor-panel > .event-line:not(.event-line ~ .event-line)::before { background: var(--brand); box-shadow: 0 0 0 4px var(--tint) }
+.event-line:not(:last-child)::after { width: 1px; background: var(--line); bottom: -16px; top: 30px; left: 22px }
+#session-inspector { background: var(--field); border-left: 2px solid var(--brand); border-bottom: 1px solid var(--line) }
+#session-inspector .monitor-row { padding-block: 8px }
+#session-inspector dd { font: 12px var(--mono) }
+.monitor-welcome { text-align: center; padding: clamp(35px,10vh,110px) 10px }
+.monitor-welcome > .glyph { width: 36px; height: 36px; margin: 0 auto 18px; color: var(--brand) }
+.monitor-welcome h2 { font-size: 21px }
+.monitor-welcome p { color: var(--muted); max-width: 398px; margin: 8px auto 21px }
+@media(max-width: 1140px) {
+  .monitor-split { grid-template-columns: minmax(0,1fr) }
+  .monitor-stats { grid-template-columns: repeat(2,minmax(0,1fr)) }
+  .monitor-stats div:nth-child(3) { border-left: 0 }
+}
+@media(max-width: 640px) {
+  .monitor { gap: 15px }
+  .monitor-agent { grid-template-columns: 1fr auto; gap: 8px }
+  .monitor-agent > div:nth-child(2) { grid-column: 1/-1; grid-row: 2 }
+  .monitor-summary > .monitor-row { flex-wrap: wrap; padding: 14px }
+  .monitor-stats div { padding-inline: 12px }
+  .monitor .page-actions { width: 100% }
+  .monitor form { flex: 1 }
+  .monitor select { width: 100% }
+  .monitor-row { padding-inline: 14px }
+  .monitor-panel .monitor-row:has(.segment) { gap: 8px }
+  .monitor-stats dd { font-size: 18px }
+  .monitor .segment a { padding-inline: 7px }
+}

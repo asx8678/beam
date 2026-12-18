@@ -35,7 +35,8 @@ defmodule FakeAcpStdio do
       cfg: cfg,
       session_id: "stdio_sess_#{System.unique_integer([:positive])}",
       active_model: "haiku_5_5",
-      active_effort: "default",
+      active_effort: cfg.initial_effort || "default",
+      turn_counter: 0,
       in_flight: nil
     }
 
@@ -153,16 +154,26 @@ defmodule FakeAcpStdio do
     model = Map.get(params, "modelId", state.active_model)
     new_state = %{state | active_model: model}
 
+    result =
+      if state.cfg.v2_empty_model_echo do
+        %{}
+      else
+        %{"modelId" => model, "currentModelId" => model}
+      end
+
     emit(%{
       "jsonrpc" => "2.0",
       "id" => id,
-      "result" => %{"modelId" => model, "currentModelId" => model}
+      "result" => result
     })
 
     new_state
   end
 
-  defp handle_msg(%{"id" => id, "method" => "session/set_config_option", "params" => params}, state) do
+  defp handle_msg(
+         %{"id" => id, "method" => "session/set_config_option", "params" => params},
+         state
+       ) do
     config_id = Map.get(params, "configId")
     value = Map.get(params, "value")
 
@@ -179,23 +190,49 @@ defmodule FakeAcpStdio do
           state
       end
 
+    result =
+      if state.cfg.v3_omit_config_options do
+        %{}
+      else
+        %{"configOptions" => build_config_options(new_state)}
+      end
+
     emit(%{
       "jsonrpc" => "2.0",
       "id" => id,
-      "result" => %{
-        "configOptions" => build_config_options(new_state)
-      }
+      "result" => result
     })
 
     new_state
   end
 
   defp handle_msg(%{"id" => id, "method" => "session/prompt", "params" => params}, state) do
+    turn_num = state.turn_counter + 1
+    state = %{state | turn_counter: turn_num}
+
     if is_binary(state.cfg.write_stderr) and state.cfg.write_stderr != "" do
       IO.puts(:stderr, "prompt_stderr: #{state.cfg.write_stderr}")
     end
 
     cond do
+      is_integer(state.cfg.exit_on_prompt) ->
+        System.halt(state.cfg.exit_on_prompt)
+
+      is_binary(state.cfg.send_client_request) and state.cfg.send_client_request != "" ->
+        req_id = "agent_req_#{turn_num}"
+
+        emit(%{
+          "jsonrpc" => "2.0",
+          "id" => req_id,
+          "method" => state.cfg.send_client_request,
+          "params" => %{"path" => "lib/example.ex"}
+        })
+
+        %{
+          state
+          | in_flight: %{rpc_id: id, worker: nil, await_client_req_id: req_id, turn_num: turn_num}
+        }
+
       state.cfg.corrupt_stdout ->
         IO.binwrite(:stdio, "RAW_LOG_CORRUPT_STDOUT token=ghp_1234567890abcdefghij123456\n")
         state
@@ -203,6 +240,23 @@ defmodule FakeAcpStdio do
       is_integer(state.cfg.oversized_line) ->
         big = String.duplicate("a", state.cfg.oversized_line)
         emit(%{"jsonrpc" => "2.0", "id" => id, "result" => %{"text" => big}})
+        state
+
+      is_integer(state.cfg.stream_flood_bytes) ->
+        chunk = String.duplicate("z", 1_024)
+        count = div(state.cfg.stream_flood_bytes, 1_024) + 2
+
+        Enum.each(1..count, fn _ ->
+          emit(%{
+            "jsonrpc" => "2.0",
+            "method" => "session/update",
+            "params" => %{
+              "sessionId" => state.session_id,
+              "update" => %{"content" => %{"type" => "text", "text" => chunk}}
+            }
+          })
+        end)
+
         state
 
       state.cfg.throttle_429 ->
@@ -250,6 +304,16 @@ defmodule FakeAcpStdio do
                     "GITHUB_TOKEN" => System.get_env("GITHUB_TOKEN"),
                     "GIT_ASKPASS" => System.get_env("GIT_ASKPASS"),
                     "BEAM_SECRET_KEY_BASE" => System.get_env("BEAM_SECRET_KEY_BASE"),
+                    "AWS_ACCESS_KEY_ID" => System.get_env("AWS_ACCESS_KEY_ID"),
+                    "GOOGLE_APPLICATION_CREDENTIALS" =>
+                      System.get_env("GOOGLE_APPLICATION_CREDENTIALS"),
+                    "KUBECONFIG" => System.get_env("KUBECONFIG"),
+                    "HTTP_PROXY" => System.get_env("HTTP_PROXY"),
+                    "HTTPS_PROXY" => System.get_env("HTTPS_PROXY"),
+                    "ALL_PROXY" => System.get_env("ALL_PROXY"),
+                    "AUTHORIZATION" => System.get_env("AUTHORIZATION"),
+                    "GIT_CONFIG_COUNT" => System.get_env("GIT_CONFIG_COUNT"),
+                    "NETRC" => System.get_env("NETRC"),
                     "GIT_TERMINAL_PROMPT" => System.get_env("GIT_TERMINAL_PROMPT"),
                     "NO_COLOR" => System.get_env("NO_COLOR"),
                     "SAFE_TEST_VAR" => System.get_env("SAFE_TEST_VAR")
@@ -284,7 +348,7 @@ defmodule FakeAcpStdio do
                   "inputTokens" => 42,
                   "outputTokens" => 18,
                   "credits" => 0.01,
-                  "usageId" => "v2_usage_1"
+                  "usageId" => "v2_usage_#{state.session_id}_#{turn_num}"
                 }
               })
             end
@@ -298,7 +362,7 @@ defmodule FakeAcpStdio do
                     "inputTokens" => 42,
                     "outputTokens" => 18,
                     "credits" => 0.025,
-                    "usageId" => "stdio_usage_1",
+                    "usageId" => "stdio_usage_#{state.session_id}_#{turn_num}",
                     "meteringStatus" => "reported"
                   }
                 }
@@ -344,6 +408,36 @@ defmodule FakeAcpStdio do
       true ->
         state
     end
+  end
+
+  defp handle_msg(
+         %{"id" => req_id, "error" => err},
+         %{in_flight: %{await_client_req_id: req_id, rpc_id: prompt_id, turn_num: turn_num}} =
+           state
+       ) do
+    response_text =
+      JSON.encode!(%{
+        "ok" => true,
+        "client_request_error" => err
+      })
+
+    emit(%{
+      "jsonrpc" => "2.0",
+      "id" => prompt_id,
+      "result" => %{
+        "stopReason" => "end_turn",
+        "text" => response_text,
+        "usage" => %{
+          "inputTokens" => 10,
+          "outputTokens" => 5,
+          "credits" => 0.005,
+          "usageId" => "stdio_usage_#{state.session_id}_#{turn_num}",
+          "meteringStatus" => "reported"
+        }
+      }
+    })
+
+    %{state | in_flight: nil}
   end
 
   defp handle_msg(_other, state), do: state
@@ -407,33 +501,82 @@ defmodule FakeAcpStdio do
         oversized_line: nil,
         write_stderr: nil,
         dump_env: false,
-        throttle_429: false
+        throttle_429: false,
+        v2_empty_model_echo: false,
+        v3_omit_config_options: false,
+        initial_effort: nil,
+        stream_flood_bytes: nil,
+        exit_on_prompt: nil,
+        send_client_request: nil
       },
       fn arg, acc ->
         cond do
-          arg == "--mode=v2" -> %{acc | mode: :v2}
-          arg == "--mode=v3" -> %{acc | mode: :v3}
+          arg == "--mode=v2" ->
+            %{acc | mode: :v2}
+
+          arg == "--mode=v3" ->
+            %{acc | mode: :v3}
+
           String.starts_with?(arg, "--omit-effort=") ->
             eff = String.replace_prefix(arg, "--omit-effort=", "")
             %{acc | omit_efforts: [eff | acc.omit_efforts]}
+
           String.starts_with?(arg, "--echo-wrong-effort=") ->
             %{acc | echo_wrong_effort: String.replace_prefix(arg, "--echo-wrong-effort=", "")}
-          arg == "--hang-on-cancel" -> %{acc | hang_on_cancel: true}
-          arg == "--trap-sigterm" -> %{acc | trap_sigterm: true}
+
+          arg == "--hang-on-cancel" ->
+            %{acc | hang_on_cancel: true}
+
+          arg == "--trap-sigterm" ->
+            %{acc | trap_sigterm: true}
+
           String.starts_with?(arg, "--child-pid-file=") ->
             %{acc | child_pid_file: String.replace_prefix(arg, "--child-pid-file=", "")}
+
           String.starts_with?(arg, "--prompt-delay-ms=") ->
             ms = arg |> String.replace_prefix("--prompt-delay-ms=", "") |> String.to_integer()
             %{acc | prompt_delay_ms: ms}
-          arg == "--corrupt-stdout" -> %{acc | corrupt_stdout: true}
+
+          arg == "--corrupt-stdout" ->
+            %{acc | corrupt_stdout: true}
+
           String.starts_with?(arg, "--oversized-line=") ->
             bytes = arg |> String.replace_prefix("--oversized-line=", "") |> String.to_integer()
             %{acc | oversized_line: bytes}
+
           String.starts_with?(arg, "--write-stderr=") ->
             %{acc | write_stderr: String.replace_prefix(arg, "--write-stderr=", "")}
-          arg == "--dump-env" -> %{acc | dump_env: true}
-          arg == "--throttle-429" -> %{acc | throttle_429: true}
-          true -> acc
+
+          arg == "--dump-env" ->
+            %{acc | dump_env: true}
+
+          arg == "--throttle-429" ->
+            %{acc | throttle_429: true}
+
+          arg == "--v2-empty-model-echo" ->
+            %{acc | v2_empty_model_echo: true}
+
+          arg == "--v3-omit-config-options" ->
+            %{acc | v3_omit_config_options: true}
+
+          String.starts_with?(arg, "--initial-effort=") ->
+            %{acc | initial_effort: String.replace_prefix(arg, "--initial-effort=", "")}
+
+          String.starts_with?(arg, "--stream-flood-bytes=") ->
+            bytes =
+              arg |> String.replace_prefix("--stream-flood-bytes=", "") |> String.to_integer()
+
+            %{acc | stream_flood_bytes: bytes}
+
+          String.starts_with?(arg, "--exit-on-prompt=") ->
+            code = arg |> String.replace_prefix("--exit-on-prompt=", "") |> String.to_integer()
+            %{acc | exit_on_prompt: code}
+
+          String.starts_with?(arg, "--send-client-request=") ->
+            %{acc | send_client_request: String.replace_prefix(arg, "--send-client-request=", "")}
+
+          true ->
+            acc
         end
       end
     )

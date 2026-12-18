@@ -24,6 +24,10 @@ defmodule Beam.M0PreflightAndGitFixtureTest do
       assert report.sandbox.status == :blocked_fail_closed
       assert report.sandbox.profile == "ex_sandbox_bwrap_offline"
       assert report.sandbox.host_fallback_allowed == false
+      # Single-source adapter truth: Preflight and Sandbox.Runner resolve the exact same module
+      assert report.sandbox.runner == Beam.Sandbox.Runners.BlockedLocal
+      assert Beam.Sandbox.Runner.adapter() == Beam.Sandbox.Runners.BlockedLocal
+      assert report.kiro.adapter == Beam.ACP.Client.adapter()
       assert String.length(report.environment_digest) == 64
 
       # Verify ex_sandbox compiled cleanly on OTP 29 and exposes public capabilities API
@@ -31,6 +35,43 @@ defmodule Beam.M0PreflightAndGitFixtureTest do
       assert is_list(ExSandbox.capabilities())
     after
       Application.put_env(:beam, :sandbox_runner, original_runner)
+    end
+  end
+
+  test "Preflight.run(probe_acp: true) probes Kiro ACP auth/protocol/models/efforts and scrubs parent secrets" do
+    original_acp = Application.get_env(:beam, :acp_client)
+    fake_stdio_script = Path.expand("../support/fake_acp_stdio.exs", __DIR__)
+    elixir_bin = System.find_executable("elixir") || raise "elixir not found"
+
+    # Seed a temporary parent secret to prove Preflight subprocesses scrub parent env
+    System.put_env("AWS_ACCESS_KEY_ID", "AKIA_PREFLIGHT_SHOULD_BE_SCRUBBED")
+
+    try do
+      Application.put_env(:beam, :acp_client, Beam.ACP.KiroPort)
+
+      report =
+        Preflight.run(
+          broadcast: false,
+          probe_acp: true,
+          acp_probe_opts: [
+            executable: elixir_bin,
+            version_args: ["--version"],
+            args: [fake_stdio_script, "--mode=v3"],
+            timeout_ms: 10_000
+          ]
+        )
+
+      assert report.kiro.adapter == Beam.ACP.KiroPort
+      assert Beam.ACP.Client.adapter() == Beam.ACP.KiroPort
+      assert report.kiro.status == :ok
+      assert report.kiro.auth_status == :authenticated
+      assert report.kiro.protocol_version == :v3
+      assert "haiku_5_5" in report.kiro.models
+      assert "max" in report.kiro.efforts
+      assert report.kiro.effort_config_id == "reasoning_effort"
+    after
+      System.delete_env("AWS_ACCESS_KEY_ID")
+      Application.put_env(:beam, :acp_client, original_acp)
     end
   end
 

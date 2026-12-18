@@ -1,0 +1,309 @@
+<%!-- Baseline vs. Candidate Summary Card --%>
+<div id="commit-comparison-card">
+  <.card>
+    <:header>
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <h2 class="text-sm font-semibold text-slate-950">Commit comparison</h2>
+        <div class="flex flex-wrap items-center gap-2">
+          <.status_badge tone={risk_tone(@run.risk_category)}>
+            Risk: {@run.risk_category}
+          </.status_badge>
+          <.status_badge tone={:neutral}>
+            Mode: {@run.mode}
+          </.status_badge>
+        </div>
+      </div>
+    </:header>
+
+    <dl class="comparison-facts">
+      <div class="comparison-cell">
+        <dt class="font-medium text-slate-600">Baseline</dt>
+        <dd class="mt-1.5">
+          <.sha_badge
+            id={"review-base-sha-#{@run.id}"}
+            sha={@run.base_commit_sha}
+            show_full={true}
+          />
+        </dd>
+      </div>
+
+      <div class="comparison-cell">
+        <dt class="font-medium text-slate-600">
+          {if @run.read_only_mode, do: "PR Head Commit", else: "Candidate Commit"}
+        </dt>
+        <% display_cand =
+          @run.candidate_commit_sha ||
+            if(@run.read_only_mode, do: @run.head_commit_sha, else: nil) %>
+        <%= if display_cand do %>
+          <dd class="mt-1.5">
+            <.sha_badge
+              id={"review-cand-sha-#{@run.id}"}
+              sha={display_cand}
+              show_full={true}
+            />
+          </dd>
+        <% else %>
+          <dd class="mt-1 text-sm font-medium text-amber-800">No candidate promoted yet</dd>
+        <% end %>
+      </div>
+
+      <div class="comparison-cell">
+        <dt class="font-medium text-slate-600">Run Branch</dt>
+        <dd class="mt-1 break-all font-mono text-xs font-semibold text-slate-900">
+          {@run.run_branch || "None (read-only PR review)"}
+        </dd>
+        <dd
+          :if={@run.frozen_reproducer_digest}
+          class="mt-2 flex flex-wrap items-center gap-1.5 text-[11px] text-slate-600"
+        >
+          <span class="font-medium">Frozen reproducer:</span>
+          <.sha_badge
+            id={"review-frozen-reproducer-#{@run.id}"}
+            sha={@run.frozen_reproducer_digest}
+          />
+        </dd>
+      </div>
+    </dl>
+  </.card>
+</div>
+
+<%!-- Checks & Evidence Applicability Matrix --%>
+<section id="checks-matrix-section" class="space-y-3">
+  <.card>
+    <:header>
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h2 class="text-sm font-semibold text-slate-950">
+            Verification checks
+          </h2>
+          <p class="text-xs text-slate-600">
+            Compare results and check whether the evidence still applies to this candidate.
+          </p>
+        </div>
+        <.status_badge tone={if(@gates.checks_valid?, do: :ok, else: :danger)}>
+          {if @gates.checks_valid?,
+            do: "Candidate checks Valid",
+            else: "Checks Invalidated / Incomplete"}
+        </.status_badge>
+      </div>
+    </:header>
+
+    <%!-- Frozen Reproducer Baseline FAIL -> Candidate PASS Highlight --%>
+    <div
+      :if={@reproducer_transition}
+      id="frozen-reproducer-banner"
+      class={[
+        "mb-4 rounded-lg border p-3.5 text-sm",
+        @reproducer_transition.verified_fix? &&
+          "border-emerald-300 bg-emerald-50/70 text-emerald-950",
+        not @reproducer_transition.verified_fix? &&
+          "border-amber-300 bg-amber-50/70 text-amber-950"
+      ]}
+    >
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div class="font-semibold">
+          Frozen Reproducer Verification
+          <span class="ml-2 font-mono text-xs">
+            <%= if @reproducer_transition.baseline && @reproducer_transition.baseline.evidence.assertions_passed == false do %>
+              Baseline FAIL
+            <% else %>
+              Baseline recorded
+            <% end %>
+            &rarr;
+            <%= cond do %>
+              <% @reproducer_transition.candidate && @reproducer_transition.candidate.evidence.assertions_passed == true -> %>
+                Candidate PASS
+              <% @reproducer_transition.candidate && @reproducer_transition.candidate.evidence.assertions_passed == false -> %>
+                Candidate FAIL
+              <% true -> %>
+                Candidate Pending
+            <% end %>
+          </span>
+        </div>
+        <.status_badge tone={if(@reproducer_transition.verified_fix?, do: :ok, else: :warn)}>
+          {if @reproducer_transition.verified_fix?,
+            do: "Valid",
+            else: "Unverified / Invalidated"}
+        </.status_badge>
+      </div>
+      <p
+        :if={@reproducer_transition.frozen_digest}
+        class="mt-1 break-all font-mono text-[11px] opacity-85"
+      >
+        frozen_reproducer_digest: {@reproducer_transition.frozen_digest}
+      </p>
+    </div>
+
+    <%= if @evidence_rows == [] do %>
+      <p class="text-sm text-slate-600">
+        No verification or reproducer evidence recorded yet.
+      </p>
+    <% else %>
+      <div class="overflow-x-auto">
+        <table class="min-w-full divide-y divide-slate-200 text-left text-xs">
+          <thead class="bg-slate-50 text-[11px] font-semibold uppercase tracking-wider text-slate-600">
+            <tr>
+              <th scope="col" class="px-3 py-2">Check / Kind</th>
+              <th scope="col" class="px-3 py-2">Stage</th>
+              <th scope="col" class="px-3 py-2">Commit SHA</th>
+              <th scope="col" class="px-3 py-2">Result</th>
+              <th scope="col" class="px-3 py-2">Applicability</th>
+              <th scope="col" class="px-3 py-2">Summary</th>
+            </tr>
+          </thead>
+          <tbody class="divide-y divide-slate-200 bg-white">
+            <%= for row <- @evidence_rows do %>
+              <tr id={"evidence-row-#{row.evidence.id}"} class="align-top">
+                <td class="px-3 py-2.5">
+                  <div class="font-medium text-slate-900">{row.check_name}</div>
+                  <div class="font-mono text-[11px] text-slate-600">
+                    {row.evidence.evidence_kind}
+                  </div>
+                </td>
+                <td class="whitespace-nowrap px-3 py-2.5">
+                  <.status_badge tone={if(row.stage == :baseline, do: :neutral, else: :info)}>
+                    {row.stage}
+                  </.status_badge>
+                </td>
+                <td class="px-3 py-2.5">
+                  <.sha_badge
+                    id={"review-evidence-sha-#{row.evidence.id}"}
+                    sha={row.evidence.commit_sha}
+                  />
+                </td>
+                <td class="whitespace-nowrap px-3 py-2.5">
+                  <%= case row.evidence.assertions_passed do %>
+                    <% true -> %>
+                      <.status_badge tone={:ok}>PASS</.status_badge>
+                    <% false -> %>
+                      <.status_badge tone={:danger}>FAIL</.status_badge>
+                    <% nil -> %>
+                      <.status_badge tone={:neutral}>{row.evidence.certainty}</.status_badge>
+                  <% end %>
+                </td>
+                <td class="px-3 py-2.5">
+                  <%= if row.applicable? do %>
+                    <.status_badge tone={:ok}>Valid</.status_badge>
+                  <% else %>
+                    <div class="space-y-1">
+                      <.status_badge tone={:danger}>Invalidated</.status_badge>
+                      <div class="text-[11px] font-medium text-rose-800">
+                        {format_blocker_atom(row.invalidation_reason)}
+                      </div>
+                      <div class="font-mono text-[10px] text-rose-700">
+                        {row.invalidation_reason}
+                      </div>
+                    </div>
+                  <% end %>
+                </td>
+                <td class="max-w-sm px-3 py-2.5 text-slate-700">
+                  <p class="break-words">{row.evidence.summary_redacted}</p>
+                </td>
+              </tr>
+            <% end %>
+          </tbody>
+        </table>
+      </div>
+    <% end %>
+  </.card>
+</section>
+
+<%!-- Changed Files, Write-Path Compliance & Bounded Redacted Diff --%>
+<section id="diff-section" class="space-y-3">
+  <.card>
+    <:header>
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h2 class="text-sm font-semibold text-slate-950">
+            Changed files and redacted diff
+          </h2>
+          <p class="text-xs text-slate-600">
+            Write-path compliance verified against <code class="font-mono text-[11px] text-slate-800">task_write_reservations</code>.
+          </p>
+        </div>
+        <.status_badge tone={compliance_tone(@write_path_compliance.status)}>
+          {@write_path_compliance.label}
+        </.status_badge>
+      </div>
+    </:header>
+
+    <div class="space-y-4">
+      <div
+        :if={@write_path_compliance.violations != []}
+        class="rounded-md border border-rose-300 bg-rose-50 p-3 text-xs text-rose-900"
+      >
+        <span class="font-semibold">Violations:</span>
+        {Enum.join(@write_path_compliance.violations, ", ")}
+      </div>
+
+      <div
+        :if={@write_path_compliance.status == :warn}
+        id="unreserved-write-paths-warning"
+        class="rounded-md border border-amber-300 bg-amber-50 p-3 text-xs text-amber-950"
+      >
+        <span class="font-semibold">No write reservations recorded:</span>
+        Changed files were detected without matching edit-task path reservations. Inspect each modified file carefully before delivery.
+      </div>
+
+      <div :if={@reserved_paths != []} class="text-xs text-slate-600">
+        <span class="font-medium text-slate-700">Reserved write paths:</span>
+        <span class="ml-1 break-all font-mono">{Enum.join(@reserved_paths, ", ")}</span>
+      </div>
+
+      <%= if @changed_files == [] do %>
+        <p class="text-sm text-slate-600">
+          No changed files detected between baseline and candidate.
+        </p>
+      <% else %>
+        <div class="overflow-x-auto rounded-lg border border-slate-200">
+          <table class="min-w-full divide-y divide-slate-200 text-left text-xs">
+            <thead class="bg-slate-50 text-[11px] font-semibold uppercase tracking-wider text-slate-600">
+              <tr>
+                <th scope="col" class="px-3 py-2">Change</th>
+                <th scope="col" class="px-3 py-2">Path</th>
+                <th scope="col" class="px-3 py-2">Write Reservation</th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-slate-200 bg-white">
+              <%= for file <- @changed_files do %>
+                <% file_compliance =
+                  Map.get(@write_path_compliance.file_statuses, file.path, :unreserved) %>
+                <tr>
+                  <td class="whitespace-nowrap px-3 py-2 font-mono font-semibold text-slate-800">
+                    {file.status}
+                  </td>
+                  <td class="break-all px-3 py-2 font-mono text-slate-900">{file.path}</td>
+                  <td class="whitespace-nowrap px-3 py-2">
+                    <%= case file_compliance do %>
+                      <% :read_only -> %>
+                        <.status_badge tone={:info}>read-only PR</.status_badge>
+                      <% :reserved -> %>
+                        <.status_badge tone={:ok}>Reserved</.status_badge>
+                      <% :unreserved -> %>
+                        <.status_badge tone={:warn}>Unreserved</.status_badge>
+                      <% :out_of_bounds -> %>
+                        <.status_badge tone={:danger}>Out of bounds</.status_badge>
+                    <% end %>
+                  </td>
+                </tr>
+              <% end %>
+            </tbody>
+          </table>
+        </div>
+      <% end %>
+
+      <div :if={@diff_preview.content} class="space-y-1.5">
+        <div class="flex items-center justify-between text-xs text-slate-600">
+          <span class="font-medium text-slate-700">Bounded Redacted Diff</span>
+          <span :if={@diff_preview.was_truncated} class="font-mono text-amber-800">
+            Truncated to bounded preview limit
+          </span>
+        </div>
+        <pre
+          id="bounded-diff-viewer"
+          class="max-h-96 overflow-auto rounded-lg border border-slate-200 bg-slate-950 p-3.5 font-mono text-xs leading-relaxed text-slate-100"
+        >{@diff_preview.content}</pre>
+      </div>
+    </div>
+  </.card>
+</section>

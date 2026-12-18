@@ -1,9 +1,9 @@
 defmodule Beam.RecoveryAndPublishingTest do
   use Beam.DataCase, async: false
 
-  alias Beam.{Approvals, Auth, Budget, Publishing, RecoveryBoot, Redactor, Scheduler}
+  alias Beam.{Approvals, Auth, Budget, Events, Publishing, RecoveryBoot, Redactor, Scheduler}
   alias Beam.Auth.LocalSession
-  alias Beam.Git.{FakeProvider, Integrator, Mirror, Safety, Worktree}
+  alias Beam.Git.{FakeProvider, Integrator, Mirror, Publisher, Safety, Worktree}
   alias Beam.Recovery.Reconciler
   alias Beam.Sandbox.Policy
   alias Beam.Sandbox.Runners.FakeRunner
@@ -13,10 +13,12 @@ defmodule Beam.RecoveryAndPublishingTest do
     BudgetReservation,
     EvidenceItem,
     ExternalAction,
+    PendingDecision,
     PlanRevision,
     Project,
     ResourceLock,
     Run,
+    RunEvent,
     Task,
     TaskAttempt,
     TaskWriteReservation,
@@ -223,7 +225,8 @@ defmodule Beam.RecoveryAndPublishingTest do
       evidence_kind: "verification_check",
       certainty: "confirmed",
       summary_redacted: "pricing_check passed on #{String.slice(candidate_sha, 0, 7)}",
-      structured_payload_json: Jason.encode!(%{"check_name" => "pricing_check", "passed" => passed?}),
+      structured_payload_json:
+        Jason.encode!(%{"check_name" => "pricing_check", "passed" => passed?}),
       source_ref: "check:pricing_check",
       observed_at: now,
       scope_description: "Candidate verification",
@@ -242,7 +245,12 @@ defmodule Beam.RecoveryAndPublishingTest do
 
   describe "mid-edit Process.exit(pid, :kill) crash recovery & clean fresh-worktree retry" do
     test "reconciles dirty locked worktree with redacted diff artifact and retries cleanly in a fresh worktree",
-         %{integrator: integrator, fixture: fixture, mirror_path: mirror_path, state_dir: state_dir} do
+         %{
+           integrator: integrator,
+           fixture: fixture,
+           mirror_path: mirror_path,
+           state_dir: state_dir
+         } do
       %{run: run, rev: rev, run_branch: run_branch} = seed_run_bundle(fixture, mirror_path)
 
       edit_task =
@@ -316,10 +324,13 @@ defmodule Beam.RecoveryAndPublishingTest do
       assert_receive {:worktree_dirty, dirty_wt_path}, 5_000
       assert File.dir?(dirty_wt_path)
 
-      Repo.query!("UPDATE task_attempts SET worktree_path = ?1, process_status = 'running' WHERE id = ?2", [
-        dirty_wt_path,
-        attempt_1.id
-      ])
+      Repo.query!(
+        "UPDATE task_attempts SET worktree_path = ?1, process_status = 'running' WHERE id = ?2",
+        [
+          dirty_wt_path,
+          attempt_1.id
+        ]
+      )
 
       # Hard kill worker mid-edit!
       Process.exit(worker_pid, :kill)
@@ -376,17 +387,25 @@ defmodule Beam.RecoveryAndPublishingTest do
       assert wt2.worktree_path != dirty_wt_path
       refute File.read!(Path.join(wt2.worktree_path, "lib/pricing.ex")) =~ "partial edit"
 
-      Repo.query!("UPDATE task_attempts SET worktree_path = ?1, process_status = 'running' WHERE id = ?2", [
-        wt2.worktree_path,
-        attempt_2.id
-      ])
+      Repo.query!(
+        "UPDATE task_attempts SET worktree_path = ?1, process_status = 'running' WHERE id = ?2",
+        [
+          wt2.worktree_path,
+          attempt_2.id
+        ]
+      )
 
       File.write!(
         Path.join(wt2.worktree_path, "lib/pricing.ex"),
         "defmodule FixturePricing do\n  def apply_discount(cents, pct), do: cents - div(cents * pct, 100)\nend\n"
       )
 
-      FakeRunner.set_default_outcome(%{status: :passed, exit_code: 0, stdout: "PASS\n", stderr: ""})
+      FakeRunner.set_default_outcome(%{
+        status: :passed,
+        exit_code: 0,
+        stdout: "PASS\n",
+        stderr: ""
+      })
 
       {:ok, int_res} = Integrator.integrate_attempt(attempt_2.id, server: integrator)
       assert int_res.run_branch == run_branch
@@ -511,7 +530,8 @@ defmodule Beam.RecoveryAndPublishingTest do
       {:ok, _} = Budget.mark_turn_dispatched(res.id)
       {:ok, _} = Budget.mark_turn_uncertain(res.id)
 
-      assert {:error, :reconciliation_required} = Budget.reserve_opus_turn(run.id, "next-turn", :strategy)
+      assert {:error, :reconciliation_required} =
+               Budget.reserve_opus_turn(run.id, "next-turn", :strategy)
 
       {:ok, summary} = Reconciler.reconcile_all()
       assert [{res_id, {:ok, reconciled_res}}] = summary.reconciled_turns
@@ -589,7 +609,9 @@ defmodule Beam.RecoveryAndPublishingTest do
       assert ro_gates.can_publish_draft_pr? == false
 
       assert {:error, :read_only_review_run} =
-               Publishing.publish_draft_pr(operator, ro_run.id, %{request_id: "ro-pr"}, provider_server: provider)
+               Publishing.publish_draft_pr(operator, ro_run.id, %{request_id: "ro-pr"},
+                 provider_server: provider
+               )
 
       assert {:error, :read_only_review_run} =
                Publishing.deliver_local_branch(operator, ro_run.id, %{request_id: "ro-local"})
@@ -613,7 +635,9 @@ defmodule Beam.RecoveryAndPublishingTest do
       assert exp_gates.can_publish_draft_pr? == false
 
       assert {:error, :verification_checks_not_valid} =
-               Publishing.publish_draft_pr(operator, exp_run.id, %{request_id: "exp-ev-pr"}, provider_server: provider)
+               Publishing.publish_draft_pr(operator, exp_run.id, %{request_id: "exp-ev-pr"},
+                 provider_server: provider
+               )
 
       assert FakeProvider.push_count(provider) == 0
     end
@@ -679,6 +703,705 @@ defmodule Beam.RecoveryAndPublishingTest do
       assert Repo.get!(Task, pub_task.id).status == "completed"
       assert Repo.get!(TaskAttempt, pub_attempt.id).outcome_status == "completed_valid"
       assert is_nil(Repo.get!(ResourceLock, "git_integration_slot").owner_attempt_id)
+    end
+  end
+
+  describe "Wave 1 regressions: Publishing races/bindings/gates & Reconciler phase ordering/cleanup" do
+    @tag :wal_db
+    test "concurrent publish_draft_pr rejects in_flight and uncertain_needs_reconcile with zero duplicate PRs",
+         %{operator: operator, provider: provider, fixture: fixture, mirror_path: mirror_path} do
+      with_wal_db(fn repo_pid ->
+        candidate_sha = fixture.base_sha
+
+        %{project: project, run: run, rev: rev} =
+          seed_run_bundle(fixture, mirror_path,
+            pr_automation_reaches_prod: "no",
+            candidate_commit_sha: candidate_sha
+          )
+
+        _ev = insert_verified_candidate_evidence!(Repo, project, run, rev, candidate_sha)
+
+        # 1. Explicit in_flight row MUST reject overlapping publish_draft_pr with :publish_in_flight
+        branch_1 = "beam/race-inflight"
+
+        idem_1 =
+          Publisher.idempotency_key(
+            run.id,
+            candidate_sha,
+            project.repo_url,
+            project.default_branch,
+            "draft_pr",
+            branch_1
+          )
+
+        {:ok, dec1} =
+          Approvals.create_request(%{
+            run_id: run.id,
+            decision_kind: "git_publish_pr",
+            resource: %{
+              repo: project.repo_url,
+              target_branch: branch_1,
+              base_branch: project.default_branch
+            },
+            agent_rationale: "Race guard test"
+          })
+
+        {:ok, _} =
+          Approvals.decide(operator, dec1.id, :approve_once, %{
+            request_id: "approve-race-guard-1",
+            expected_binding_digest: dec1.request_binding_digest
+          })
+
+        ext_in_flight =
+          %ExternalAction{}
+          |> ExternalAction.changeset(%{
+            id: Validations.uuid7(),
+            run_id: run.id,
+            pending_decision_id: dec1.id,
+            action_kind: "git_create_pr",
+            idempotency_key: idem_1,
+            candidate_commit_sha: candidate_sha,
+            target_params_json: %{
+              "repo" => project.repo_url,
+              "head_branch" => branch_1,
+              "base_branch" => project.default_branch
+            },
+            status: "in_flight",
+            dispatched_at: Validations.utc_now_usec()
+          })
+          |> Repo.insert!()
+
+        assert {:error, :publish_in_flight} =
+                 Publishing.publish_draft_pr(
+                   operator,
+                   run.id,
+                   %{request_id: "concurrent-pub-1", target_branch: branch_1},
+                   provider_server: provider
+                 )
+
+        assert FakeProvider.push_count(provider) == 0
+        assert FakeProvider.create_pr_count(provider) == 0
+
+        # 2. uncertain_needs_reconcile MUST reject with :publish_uncertain_needs_reconcile
+        Repo.query!(
+          "UPDATE external_actions SET status = 'uncertain_needs_reconcile' WHERE id = ?1",
+          [ext_in_flight.id]
+        )
+
+        assert {:error, :publish_uncertain_needs_reconcile} =
+                 Publishing.publish_draft_pr(
+                   operator,
+                   run.id,
+                   %{request_id: "concurrent-pub-2", target_branch: branch_1},
+                   provider_server: provider
+                 )
+
+        assert FakeProvider.create_pr_count(provider) == 0
+
+        # 3. Clean aborted row allows concurrent 2-caller WAL race with at most 1 PR created!
+        Repo.query!("UPDATE external_actions SET status = 'aborted' WHERE id = ?1", [
+          ext_in_flight.id
+        ])
+
+        t1 =
+          Elixir.Task.async(fn ->
+            Repo.put_dynamic_repo(repo_pid)
+
+            Publishing.publish_draft_pr(
+              operator,
+              run.id,
+              %{request_id: "wal-race-1", target_branch: branch_1},
+              provider_server: provider
+            )
+          end)
+
+        t2 =
+          Elixir.Task.async(fn ->
+            Repo.put_dynamic_repo(repo_pid)
+
+            Publishing.publish_draft_pr(
+              operator,
+              run.id,
+              %{request_id: "wal-race-2", target_branch: branch_1},
+              provider_server: provider
+            )
+          end)
+
+        results = Elixir.Task.await_many([t1, t2], 15_000)
+        assert FakeProvider.create_pr_count(provider) == 1
+        assert FakeProvider.push_count(provider) == 1
+        assert Enum.any?(results, &match?({:ok, %{pr: %{number: 42}}}, &1))
+
+        Enum.each(results, fn res ->
+          assert match?({:ok, %{pr: %{number: 42}}}, res) or res == {:error, :publish_in_flight}
+        end)
+      end)
+    end
+
+    test "Publishing rejects arbitrary target_repo and unbound/reused pending_decision_id while allowing configured companion repo",
+         %{operator: operator, provider: provider, fixture: fixture, mirror_path: mirror_path} do
+      candidate_sha = fixture.base_sha
+
+      %{project: project, run: run, rev: rev} =
+        seed_run_bundle(fixture, mirror_path,
+          pr_automation_reaches_prod: "no",
+          candidate_commit_sha: candidate_sha
+        )
+
+      companion_repo = "https://example.local/demo/companion.git"
+
+      Repo.query!("UPDATE projects SET allowed_companion_repos_json = ?1 WHERE id = ?2", [
+        Jason.encode!([companion_repo]),
+        project.id
+      ])
+
+      _ev = insert_verified_candidate_evidence!(Repo, project, run, rev, candidate_sha)
+
+      # 1. Arbitrary unauthorized target_repo is rejected with 0 pushes
+      assert {:error, :unauthorized_target_repo} =
+               Publishing.publish_draft_pr(
+                 operator,
+                 run.id,
+                 %{
+                   request_id: "evil-repo-pub",
+                   target_repo: "https://attacker.example/evil/repo.git",
+                   target_branch: "beam/evil-push"
+                 },
+                 provider_server: provider
+               )
+
+      assert FakeProvider.push_count(provider) == 0
+
+      # 2. Decision bound to branch-a cannot be replayed onto branch-b or reused after consumption
+      {:ok, dec_a} =
+        Approvals.create_request(%{
+          run_id: run.id,
+          decision_kind: "git_publish_pr",
+          resource: %{
+            repo: companion_repo,
+            target_branch: "beam/branch-a",
+            base_branch: project.default_branch
+          },
+          agent_rationale: "Publish to companion branch-a"
+        })
+
+      {:ok, _} =
+        Approvals.decide(operator, dec_a.id, :approve_once, %{
+          request_id: "approve-branch-a",
+          expected_binding_digest: dec_a.request_binding_digest
+        })
+
+      # Mismatched target_branch rejected
+      assert {:error, :invalid_publish_decision} =
+               Publishing.publish_draft_pr(
+                 operator,
+                 run.id,
+                 %{
+                   request_id: "mismatch-branch-b",
+                   target_repo: companion_repo,
+                   target_branch: "beam/branch-b",
+                   pending_decision_id: dec_a.id
+                 },
+                 provider_server: provider
+               )
+
+      # Matching companion repo & branch succeeds
+      assert {:ok, pub_res} =
+               Publishing.publish_draft_pr(
+                 operator,
+                 run.id,
+                 %{
+                   request_id: "valid-companion-pub",
+                   target_repo: companion_repo,
+                   target_branch: "beam/branch-a",
+                   pending_decision_id: dec_a.id
+                 },
+                 provider_server: provider
+               )
+
+      assert pub_res.pr.number == 42
+      assert FakeProvider.create_pr_count(provider) == 1
+      refute is_nil(Repo.get!(PendingDecision, dec_a.id).consumed_external_action_id)
+
+      # Reusing already-consumed pending_decision_id for a different target_branch is rejected!
+      assert {:error, :invalid_publish_decision} =
+               Publishing.publish_draft_pr(
+                 operator,
+                 run.id,
+                 %{
+                   request_id: "reuse-consumed-dec",
+                   target_repo: companion_repo,
+                   target_branch: "beam/branch-c",
+                   pending_decision_id: dec_a.id
+                 },
+                 provider_server: provider
+               )
+    end
+
+    test "Publishing handles push_conflict, prod_automation_detected, provider_timeout, target_params refresh, and :not_found reconcile abort",
+         %{operator: operator, provider: provider, fixture: fixture, mirror_path: mirror_path} do
+      candidate_sha = fixture.base_sha
+
+      %{project: project, run: run, rev: rev} =
+        seed_run_bundle(fixture, mirror_path,
+          pr_automation_reaches_prod: "no",
+          candidate_commit_sha: candidate_sha
+        )
+
+      _ev = insert_verified_candidate_evidence!(Repo, project, run, rev, candidate_sha)
+
+      # 1. :push_conflict marks failed, and retry refreshes target_params_json (e.g. updated title) cleanly
+      FakeProvider.inject_fault(:push_conflict, server: provider)
+
+      assert {:error, :push_conflict} =
+               Publishing.publish_draft_pr(
+                 operator,
+                 run.id,
+                 %{request_id: "conflict-1", target_branch: "beam/retry-fix", title: "Old Title"},
+                 provider_server: provider
+               )
+
+      [ea] = ExternalAction |> where([x], x.run_id == ^run.id) |> Repo.all()
+      assert ea.status == "failed"
+
+      # 2. :prod_automation_detected also marks failed cleanly
+      FakeProvider.inject_fault(:prod_automation_detected, server: provider)
+
+      assert {:error, :prod_automation_detected} =
+               Publishing.publish_draft_pr(
+                 operator,
+                 run.id,
+                 %{
+                   request_id: "prod-detect-1",
+                   target_branch: "beam/retry-fix",
+                   title: "Second Title"
+                 },
+                 provider_server: provider
+               )
+
+      assert Repo.get!(ExternalAction, ea.id).status == "failed"
+
+      # 3. :provider_timeout marks uncertain_needs_reconcile; reconcile_external_publish_action :not_found aborts cleanly!
+      FakeProvider.inject_fault(:provider_timeout, server: provider)
+
+      assert {:error, :provider_timeout} =
+               Publishing.publish_draft_pr(
+                 operator,
+                 run.id,
+                 %{
+                   request_id: "timeout-1",
+                   target_branch: "beam/retry-fix",
+                   title: "Timeout Title"
+                 },
+                 provider_server: provider
+               )
+
+      ea_uncertain = Repo.get!(ExternalAction, ea.id)
+      assert ea_uncertain.status == "uncertain_needs_reconcile"
+
+      assert {:error, :publish_uncertain_needs_reconcile} =
+               Publishing.publish_draft_pr(
+                 operator,
+                 run.id,
+                 %{request_id: "blocked-by-uncertain", target_branch: "beam/retry-fix"},
+                 provider_server: provider
+               )
+
+      assert {:ok, %{status: :not_found_aborted}} =
+               Publishing.reconcile_external_publish_action(ea_uncertain,
+                 provider_server: provider
+               )
+
+      assert Repo.get!(ExternalAction, ea.id).status == "aborted"
+
+      # 4. Retry after abort succeeds with refreshed title in target_params_json!
+      assert {:ok, ok_res} =
+               Publishing.publish_draft_pr(
+                 operator,
+                 run.id,
+                 %{
+                   request_id: "retry-after-abort",
+                   target_branch: "beam/retry-fix",
+                   title: "Refreshed Final Title"
+                 },
+                 provider_server: provider
+               )
+
+      assert ok_res.pr.title == "Refreshed Final Title"
+
+      assert Jason.decode!(ok_res.external_action.target_params_json)["title"] ==
+               "Refreshed Final Title"
+    end
+
+    @tag :wal_db
+    test "deliver_local_branch deduplicates concurrent same-request_id calls atomically and rejects payload conflict",
+         %{operator: operator, fixture: fixture, mirror_path: mirror_path} do
+      with_wal_db(fn repo_pid ->
+        candidate_sha = fixture.base_sha
+
+        %{project: project, run: run, rev: rev} =
+          seed_run_bundle(fixture, mirror_path,
+            pr_automation_reaches_prod: "unknown",
+            candidate_commit_sha: candidate_sha
+          )
+
+        _ev = insert_verified_candidate_evidence!(Repo, project, run, rev, candidate_sha)
+
+        t1 =
+          Elixir.Task.async(fn ->
+            Repo.put_dynamic_repo(repo_pid)
+
+            Publishing.deliver_local_branch(operator, run.id, %{
+              request_id: "local-atomic-req",
+              branch_slug: "atomic-fix"
+            })
+          end)
+
+        t2 =
+          Elixir.Task.async(fn ->
+            Repo.put_dynamic_repo(repo_pid)
+
+            Publishing.deliver_local_branch(operator, run.id, %{
+              request_id: "local-atomic-req",
+              branch_slug: "atomic-fix"
+            })
+          end)
+
+        results = Elixir.Task.await_many([t1, t2], 15_000)
+
+        assert Enum.all?(
+                 results,
+                 &match?({:ok, %{local_branch: "refs/heads/beam/atomic-fix"}}, &1)
+               )
+
+        # Exactly ONE local_branch_delivered event emitted!
+        delivered_count =
+          RunEvent
+          |> where([e], e.run_id == ^run.id and e.event_type == "local_branch_delivered")
+          |> Repo.aggregate(:count)
+
+        assert delivered_count == 1
+
+        # Reusing same request_id with different branch_slug returns :request_id_conflict
+        assert {:error, :request_id_conflict} =
+                 Publishing.deliver_local_branch(operator, run.id, %{
+                   request_id: "local-atomic-req",
+                   branch_slug: "different-slug"
+                 })
+      end)
+    end
+
+    test "Critical read-only PR review satisfies Gate 3 via head_commit_sha while remaining non-writable",
+         %{operator: operator, fixture: fixture, mirror_path: mirror_path} do
+      %{run: ro_crit_run} =
+        seed_run_bundle(fixture, mirror_path,
+          read_only_mode: true,
+          candidate_commit_sha: nil,
+          risk_category: "critical",
+          opus_final_review_required: true,
+          pr_automation_reaches_prod: "no"
+        )
+
+      {:ok, gates_before} = Publishing.publish_gates(ro_crit_run.id)
+      assert gates_before.writable? == false
+      assert gates_before.critical_review_required? == true
+      assert gates_before.critical_review_satisfied? == false
+      assert :critical_review_required in gates_before.blockers
+
+      {:ok, _} =
+        Budget.record_human_critical_review(operator, ro_crit_run.id, %{
+          candidate_commit_sha: ro_crit_run.head_commit_sha,
+          request_id: "ro-human-crit-review",
+          note: "Reviewed critical PR head commit"
+        })
+
+      {:ok, gates_after} = Publishing.publish_gates(ro_crit_run.id)
+      assert gates_after.critical_review_satisfied? == true
+      refute :critical_review_required in gates_after.blockers
+      assert gates_after.writable? == false
+      assert gates_after.can_publish_draft_pr? == false
+      assert gates_after.can_deliver_local_branch? == false
+    end
+
+    @tag :wal_db
+    test "Reconciler runs Phase E before Phase B on crashed publish attempt (zero worker_crashed clobber)",
+         %{operator: operator, provider: provider, fixture: fixture, mirror_path: mirror_path} do
+      with_wal_db(fn repo_pid ->
+        candidate_sha = fixture.base_sha
+
+        %{project: project, run: run, rev: rev} =
+          seed_run_bundle(fixture, mirror_path,
+            pr_automation_reaches_prod: "no",
+            candidate_commit_sha: candidate_sha
+          )
+
+        _ev = insert_verified_candidate_evidence!(Repo, project, run, rev, candidate_sha)
+
+        pub_task =
+          %Task{}
+          |> Task.changeset(%{
+            id: Validations.uuid7(),
+            run_id: run.id,
+            plan_revision_id: rev.id,
+            logical_key: "publish_phase_e_before_b",
+            kind: "publish",
+            objective: "Publish PR with mid-flight crash",
+            expected_deliverable: "Draft PR #42",
+            worker_profile: "deterministic_git",
+            requires_worktree: false,
+            write_paths_json: [],
+            input_refs_json: [],
+            permissions_json: %{"target_branch" => "beam/phase-order-42"},
+            query_fingerprint: Validations.sha256_hex("pub_phase_order_fp"),
+            status: "awaiting_approval"
+          })
+          |> Repo.insert!()
+
+        {:ok, pub_dec} =
+          Approvals.create_request(%{
+            run_id: run.id,
+            task_id: pub_task.id,
+            decision_kind: "git_publish_pr",
+            resource: %{target_branch: "beam/phase-order-42"},
+            agent_rationale: "Approve draft PR"
+          })
+
+        {:ok, _} =
+          Approvals.decide(operator, pub_dec.id, :approve_once, %{
+            request_id: "approve-phase-order",
+            expected_binding_digest: pub_dec.request_binding_digest
+          })
+
+        {:ok, %{attempt: pub_attempt}} = Scheduler.claim_next_task(run.id)
+
+        FakeProvider.inject_fault(:crash_after_pr_accept, server: provider)
+
+        {pid, ref} =
+          spawn_monitor(fn ->
+            Repo.put_dynamic_repo(repo_pid)
+            Publishing.publish_task_attempt(pub_attempt.id, provider_server: provider)
+          end)
+
+        assert_receive {:DOWN, ^ref, :process, ^pid, {:crash_after_pr_accept, 42}}, 5_000
+        assert FakeProvider.create_pr_count(provider) == 1
+        assert Repo.get!(TaskAttempt, pub_attempt.id).outcome_status == "in_progress"
+
+        # Reconcile: Phase E MUST run BEFORE Phase B so attempt completes cleanly without worker_crashed clobber!
+        {:ok, summary} = Reconciler.reconcile_all(provider_server: provider)
+        assert FakeProvider.create_pr_count(provider) == 1
+        assert summary.reconciled_attempts == []
+
+        reloaded_att = Repo.get!(TaskAttempt, pub_attempt.id)
+        assert reloaded_att.outcome_status == "completed_valid"
+        assert reloaded_att.reconciliation_status == "reconciled_clean"
+        assert is_nil(reloaded_att.error_code)
+        assert Repo.get!(Task, pub_task.id).status == "completed"
+
+        refute Repo.exists?(
+                 from e in RunEvent,
+                   where: e.run_id == ^run.id and e.event_type == "attempt_reconciled_after_crash"
+               )
+      end)
+    end
+
+    test "Reconciler recovers interrupted CAS promotion (:already_promoted), preserves valid evidence, and broadcasts candidate change",
+         %{fixture: fixture, mirror_path: mirror_path, state_dir: state_dir} do
+      %{project: project, run: run, rev: rev, run_branch: run_branch} =
+        seed_run_bundle(fixture, mirror_path)
+
+      edit_task =
+        %Task{}
+        |> Task.changeset(%{
+          id: Validations.uuid7(),
+          run_id: run.id,
+          plan_revision_id: rev.id,
+          logical_key: "interrupted_cas_edit",
+          kind: "edit",
+          objective: "Interrupted CAS promotion edit",
+          expected_deliverable: "Promoted commit",
+          worker_profile: "haiku_edit",
+          requires_worktree: true,
+          write_paths_json: ["lib/pricing.ex"],
+          input_refs_json: [],
+          query_fingerprint: Validations.sha256_hex("interrupted_cas_fp"),
+          status: "ready"
+        })
+        |> Repo.insert!()
+
+      %TaskWriteReservation{}
+      |> TaskWriteReservation.changeset(%{
+        id: Validations.uuid7(),
+        run_id: run.id,
+        task_id: edit_task.id,
+        path_norm: "lib/pricing.ex",
+        is_active: false
+      })
+      |> Repo.insert!()
+
+      {:ok, %{attempt: attempt}} = Scheduler.claim_next_task(run.id)
+
+      {:ok, wt} =
+        Worktree.create(mirror_path,
+          task_kind: :edit,
+          read_only_mode: false,
+          base_commit_sha: fixture.base_sha,
+          reserved_paths: ["lib/pricing.ex"],
+          run_id: run.id,
+          attempt_id: attempt.id,
+          state_dir: state_dir
+        )
+
+      File.write!(
+        Path.join(wt.worktree_path, "lib/pricing.ex"),
+        "defmodule FixturePricing do\n  def apply_discount(cents, pct), do: cents - div(cents * pct, 100)\nend\n"
+      )
+
+      {:ok, promoted_sha} =
+        Worktree.commit_verified_changes(wt.worktree_path, fixture.base_sha, ["lib/pricing.ex"],
+          task_id: edit_task.id,
+          attempt_id: attempt.id
+        )
+
+      # Simulate Step 5 evidence persisted + Step 6 CAS update-ref succeeded right before crash prior to Step 7!
+      {:ok, _} = Worktree.update_ref_cas(mirror_path, run_branch, promoted_sha, fixture.base_sha)
+      old_ev = insert_verified_candidate_evidence!(Repo, project, run, rev, fixture.base_sha)
+      cand_ev = insert_verified_candidate_evidence!(Repo, project, run, rev, promoted_sha)
+
+      Repo.query!(
+        "UPDATE task_attempts SET worktree_path = ?1, result_commit_sha = ?2, process_status = 'running' WHERE id = ?3",
+        [wt.worktree_path, promoted_sha, attempt.id]
+      )
+
+      Phoenix.PubSub.subscribe(Beam.PubSub, Events.run_topic(run.id))
+
+      {:ok, recon_res} = Reconciler.reconcile_crashed_attempt(attempt.id)
+      assert recon_res.already_promoted == true
+      assert recon_res.commit_sha == promoted_sha
+      assert Repo.get!(TaskAttempt, attempt.id).outcome_status == "completed_valid"
+      assert Repo.get!(Task, edit_task.id).status == "completed"
+      assert Repo.get!(Run, run.id).candidate_commit_sha == promoted_sha
+      assert Repo.get!(Run, run.id).credits_estimated_outstanding_micros == 0
+      # Freshly verified evidence for promoted_sha preserved; older base_sha evidence invalidated!
+      assert Repo.get!(EvidenceItem, cand_ev.id).applicability_status == "valid"
+
+      assert Repo.get!(EvidenceItem, old_ev.id).applicability_status ==
+               "invalidated_commit_changed"
+
+      # Both on_candidate_commit_changed and worktree_reconciled_already_promoted events broadcast post-commit!
+      assert_receive {:run_event, %{event_type: "candidate_changed"}}
+      assert_receive {:run_event, %{event_type: "worktree_reconciled_already_promoted"}}
+    end
+
+    test "Reconciler releases orphaned 'reserved' Opus turns, releases crashed credit estimate holds, and sweeps terminal worktree dirs",
+         %{fixture: fixture, mirror_path: mirror_path, state_dir: state_dir} do
+      %{run: run, rev: rev} =
+        seed_run_bundle(fixture, mirror_path,
+          risk_category: "complex",
+          opus_turn_allowance: 2
+        )
+
+      # 1. Orphaned 'reserved' Opus turn (never dispatched)
+      {:ok, opus_res} = Budget.reserve_opus_turn(run.id, "orphan-reserved-1", :strategy)
+      assert Repo.get!(Run, run.id).opus_turns_reserved == 1
+      assert Repo.get!(Run, run.id).credits_estimated_outstanding_micros > 0
+
+      # 2. Crashed investigate attempt holding a credit estimate hold
+      inv_task =
+        %Task{}
+        |> Task.changeset(%{
+          id: Validations.uuid7(),
+          run_id: run.id,
+          plan_revision_id: rev.id,
+          logical_key: "crashed_inv_hold",
+          kind: "investigate",
+          objective: "Investigate hold leak",
+          expected_deliverable: "Notes",
+          worker_profile: "haiku_read_only",
+          requires_worktree: false,
+          write_paths_json: [],
+          input_refs_json: [],
+          query_fingerprint: Validations.sha256_hex("crashed_inv_hold_fp"),
+          status: "ready"
+        })
+        |> Repo.insert!()
+
+      {:ok, %{attempt: inv_attempt}} = Scheduler.claim_next_task(run.id)
+      assert Repo.get!(Run, run.id).credits_estimated_outstanding_micros >= 210_000
+
+      # 3. Orphaned terminal worktree directory left behind on disk after completed_valid attempt
+      done_task =
+        %Task{}
+        |> Task.changeset(%{
+          id: Validations.uuid7(),
+          run_id: run.id,
+          plan_revision_id: rev.id,
+          logical_key: "done_edit_orphan_wt",
+          kind: "edit",
+          objective: "Already completed edit",
+          expected_deliverable: "Done",
+          worker_profile: "haiku_edit",
+          requires_worktree: true,
+          write_paths_json: ["README.md"],
+          input_refs_json: [],
+          query_fingerprint: Validations.sha256_hex("done_edit_orphan_wt_fp"),
+          status: "completed",
+          finding_status: "accepted_confirmed"
+        })
+        |> Repo.insert!()
+
+      now = Validations.utc_now_usec()
+
+      done_attempt =
+        %TaskAttempt{}
+        |> TaskAttempt.changeset(%{
+          id: Validations.uuid7(),
+          run_id: run.id,
+          task_id: done_task.id,
+          attempt_number: 1,
+          plan_revision: 1,
+          worker_node: "test:1",
+          base_commit_sha: fixture.base_sha,
+          result_commit_sha: fixture.base_sha,
+          process_status: "exited_ok",
+          outcome_status: "completed_valid",
+          started_at: now,
+          heartbeat_at: now,
+          finished_at: now
+        })
+        |> Repo.insert!()
+
+      {:ok, orphan_wt} =
+        Worktree.create(mirror_path,
+          task_kind: :edit,
+          read_only_mode: false,
+          base_commit_sha: fixture.base_sha,
+          reserved_paths: ["README.md"],
+          run_id: run.id,
+          attempt_id: done_attempt.id,
+          state_dir: state_dir
+        )
+
+      assert File.dir?(orphan_wt.worktree_path)
+
+      {:ok, summary} = Reconciler.reconcile_all(state_dir: state_dir)
+
+      # Orphaned 'reserved' Opus turn released!
+      assert [{res_id, {:ok, released_res}}] = summary.released_reserved_turns
+      assert res_id == opus_res.id
+      assert released_res.status == "released_before_dispatch"
+      assert Repo.get!(BudgetReservation, opus_res.id).status == "released_before_dispatch"
+
+      # Both Opus estimate hold AND crashed investigate attempt hold released -> 0 outstanding!
+      reloaded_run = Repo.get!(Run, run.id)
+      assert reloaded_run.opus_turns_reserved == 0
+      assert reloaded_run.opus_turns_spent == 0
+      assert reloaded_run.credits_estimated_outstanding_micros == 0
+      assert Repo.get!(TaskAttempt, inv_attempt.id).outcome_status == "failed"
+      assert Repo.get!(Task, inv_task.id).status == "ready"
+
+      # Orphaned terminal worktree swept cleanly!
+      assert orphan_wt.worktree_path in summary.swept_worktrees
+      refute File.exists?(orphan_wt.worktree_path)
     end
   end
 end

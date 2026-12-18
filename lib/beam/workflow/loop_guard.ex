@@ -58,7 +58,8 @@ defmodule Beam.Workflow.LoopGuard do
            query_fingerprint: fp,
            proposed_logical_key: Map.get(task_spec, "logical_key") || Map.get(task_spec, "id"),
            existing_task_id: Map.get(existing, :id) || Map.get(existing, "id"),
-           existing_logical_key: Map.get(existing, :logical_key) || Map.get(existing, "logical_key")
+           existing_logical_key:
+             Map.get(existing, :logical_key) || Map.get(existing, "logical_key")
          }}
     end
   end
@@ -72,7 +73,9 @@ defmodule Beam.Workflow.LoopGuard do
   Indexes active (`status not in ["superseded", "cancelled", "failed"]`) tasks
   by `query_fingerprint`.
   """
-  @spec build_active_fingerprint_index([Task.t() | map()]) :: %{optional(String.t()) => Task.t() | map()}
+  @spec build_active_fingerprint_index([Task.t() | map()]) :: %{
+          optional(String.t()) => Task.t() | map()
+        }
   def build_active_fingerprint_index(tasks) when is_list(tasks) do
     tasks
     |> Enum.reject(fn t ->
@@ -117,7 +120,8 @@ defmodule Beam.Workflow.LoopGuard do
         {:error,
          %{
            code: :max_tasks_per_revision_exceeded,
-           reason: "Revision proposes #{new_task_count} tasks, exceeding cap of #{max_per_rev} per revision",
+           reason:
+             "Revision proposes #{new_task_count} tasks, exceeding cap of #{max_per_rev} per revision",
            details: %{proposed: new_task_count, max_tasks_per_revision: max_per_rev}
          }}
 
@@ -154,7 +158,9 @@ defmodule Beam.Workflow.LoopGuard do
     threshold = Keyword.get(opts, :stall_streak_threshold, @stall_streak_threshold)
     now_utc = Keyword.get_lazy(opts, :now_utc, &Validations.utc_now_usec/0)
 
-    current_streak = Map.get(task, :no_new_evidence_streak) || Map.get(task, "no_new_evidence_streak") || 0
+    current_streak =
+      Map.get(task, :no_new_evidence_streak) || Map.get(task, "no_new_evidence_streak") || 0
+
     attempt_count = Map.get(task, :attempt_count) || Map.get(task, "attempt_count") || 0
     max_attempts = Map.get(task, :max_attempts) || Map.get(task, "max_attempts") || 3
     deadline_at = Map.get(task, :deadline_at) || Map.get(task, "deadline_at")
@@ -184,7 +190,8 @@ defmodule Beam.Workflow.LoopGuard do
          %{
            reason: :deadline_exceeded,
            no_new_evidence_streak: next_streak,
-           blocker_summary: "Task `#{logical_key}` reached its execution deadline before producing confirmed evidence.",
+           blocker_summary:
+             "Task `#{logical_key}` reached its execution deadline before producing confirmed evidence.",
            next_steps: [
              "Review partial findings recorded so far",
              "Create a narrower follow-up task with an explicit input snapshot or extend the deadline"
@@ -218,7 +225,9 @@ defmodule Beam.Workflow.LoopGuard do
     threshold = Keyword.get(opts, :stall_streak_threshold, @stall_streak_threshold)
     now_utc = Keyword.get_lazy(opts, :now_utc, &Validations.utc_now_usec/0)
 
-    streak = Map.get(task, :no_new_evidence_streak) || Map.get(task, "no_new_evidence_streak") || 0
+    streak =
+      Map.get(task, :no_new_evidence_streak) || Map.get(task, "no_new_evidence_streak") || 0
+
     attempt_count = Map.get(task, :attempt_count) || Map.get(task, "attempt_count") || 0
     max_attempts = Map.get(task, :max_attempts) || Map.get(task, "max_attempts") || 3
     deadline_at = Map.get(task, :deadline_at) || Map.get(task, "deadline_at")

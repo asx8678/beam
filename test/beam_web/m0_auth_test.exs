@@ -34,7 +34,13 @@ defmodule BeamWeb.M0AuthTest do
 
       assert Keyword.get(http_cfg, :ip) == {127, 0, 0, 1}
       assert is_list(origins)
-      assert Enum.all?(origins, &(String.starts_with?(&1, "http://127.0.0.1:") or String.starts_with?(&1, "http://localhost:")))
+
+      assert Enum.all?(
+               origins,
+               &(String.starts_with?(&1, "http://127.0.0.1:") or
+                   String.starts_with?(&1, "http://localhost:"))
+             )
+
       refute Enum.any?(origins, &String.contains?(&1, "0.0.0.0"))
 
       # Verify forged external origin is rejected (403 halted) by Phoenix WebSocket Transport
@@ -66,9 +72,10 @@ defmodule BeamWeb.M0AuthTest do
       assert allowed_conn.halted == false
     end
 
-    test "non-loopback remote_ip returns 403 even with forged X-Forwarded-For and Forwarded headers", %{
-      conn: conn
-    } do
+    test "non-loopback remote_ip returns 403 even with forged X-Forwarded-For and Forwarded headers",
+         %{
+           conn: conn
+         } do
       for path <- ["/unlock", "/", "/setup", "/runs/new"] do
         resp_conn =
           conn
@@ -114,10 +121,78 @@ defmodule BeamWeb.M0AuthTest do
       assert get_session(conn, "token_digest") == nil
     end
 
-    test "valid token sets HttpOnly + SameSite=Strict encrypted cookie and passes LiveView on_mount", %{
+    test "non-map session param renders clean 401 instead of 500 BadMapError", %{conn: conn} do
+      for bad_params <- [
+            %{"session" => "not-a-map"},
+            %{"session" => ["unexpected"]},
+            %{"token" => "", "session" => "bad"}
+          ] do
+        resp = post(conn, ~p"/auth/session", bad_params)
+        assert html_response(resp, 401) =~ "Invalid operator token"
+        assert get_session(resp, "token_digest") == nil
+      end
+    end
+
+    test "safe_return_path? rejects backslash redirects and login falls back to /", %{
       conn: conn,
       state_dir: dir
     } do
+      refute BeamWeb.Auth.safe_return_path?("/\\evil.com")
+      refute BeamWeb.Auth.safe_return_path?("//evil.com")
+      refute BeamWeb.Auth.safe_return_path?("/setup\\..\\evil")
+      assert BeamWeb.Auth.safe_return_path?("/runs/new?project_id=123")
+
+      raw_token = LocalSession.read_operator_token(dir)
+
+      login_conn =
+        conn
+        |> Phoenix.ConnTest.init_test_session(%{operator_return_to: "/\\evil.com"})
+        |> post(~p"/auth/session", %{"token" => raw_token})
+
+      assert redirected_to(login_conn) == "/"
+    end
+
+    test "connected LiveView on_mount fails closed when socket peer_data is nil",
+         %{state_dir: dir} do
+      raw_token = LocalSession.read_operator_token(dir)
+      {:ok, operator} = Auth.authenticate_token(raw_token)
+
+      session = %{
+        "operator_id" => operator.id,
+        "session_id" => operator.session_id,
+        "token_digest" => operator.token_digest
+      }
+
+      nil_peer_socket = %Phoenix.LiveView.Socket{
+        transport_pid: self(),
+        private: %{connect_info: %{peer_data: nil}}
+      }
+
+      assert {:halt, %Phoenix.LiveView.Socket{redirected: {:redirect, %{to: "/unlock"}}}} =
+               BeamWeb.Auth.on_mount(:ensure_authenticated, %{}, session, nil_peer_socket)
+
+      non_loopback_socket = %Phoenix.LiveView.Socket{
+        transport_pid: self(),
+        private: %{connect_info: %{peer_data: %{address: {192, 168, 1, 50}, port: 54321}}}
+      }
+
+      assert {:halt, %Phoenix.LiveView.Socket{redirected: {:redirect, %{to: "/unlock"}}}} =
+               BeamWeb.Auth.on_mount(:ensure_authenticated, %{}, session, non_loopback_socket)
+
+      loopback_socket = %Phoenix.LiveView.Socket{
+        transport_pid: self(),
+        private: %{connect_info: %{peer_data: %{address: {127, 0, 0, 1}, port: 54321}}}
+      }
+
+      assert {:cont, %Phoenix.LiveView.Socket{assigns: %{current_operator: %Auth.Operator{}}}} =
+               BeamWeb.Auth.on_mount(:ensure_authenticated, %{}, session, loopback_socket)
+    end
+
+    test "valid token sets HttpOnly + SameSite=Strict encrypted cookie and passes LiveView on_mount",
+         %{
+           conn: conn,
+           state_dir: dir
+         } do
       raw_token = LocalSession.read_operator_token(dir)
 
       # Submit valid operator.token to POST /auth/session
@@ -131,6 +206,7 @@ defmodule BeamWeb.M0AuthTest do
       refute String.contains?(session_cookie.value, raw_token)
 
       set_cookie_headers = get_resp_header(login_conn, "set-cookie")
+
       assert Enum.any?(set_cookie_headers, fn h ->
                String.contains?(h, "_beam_session=") and
                  String.contains?(h, "HttpOnly") and
@@ -145,7 +221,8 @@ defmodule BeamWeb.M0AuthTest do
 
       # Connected LiveView mounts succeed and render persistent nav & preflight
       {:ok, setup_view, setup_html} = live(recycle(login_conn), ~p"/setup")
-      assert setup_html =~ "Setup &amp; Environment Preflight"
+      assert setup_html =~ "Projects"
+      assert setup_html =~ "preflight-diagnostics-details"
       assert setup_html =~ "127.0.0.1 · Local Lock"
       assert setup_html =~ "Test Permissions"
       refute setup_html =~ raw_token
@@ -167,7 +244,8 @@ defmodule BeamWeb.M0AuthTest do
 
       # Works before rotation
       {:ok, _view, html} = live(authed_conn, ~p"/setup")
-      assert html =~ "Setup &amp; Environment Preflight"
+      assert html =~ "Projects"
+      assert html =~ "preflight-diagnostics-details"
 
       # Rotate operator.token on disk
       {:ok, _} = LocalSession.rotate_token(dir)
@@ -186,7 +264,13 @@ defmodule BeamWeb.M0AuthTest do
 
     test "DELETE /auth/session signs out and drops session", %{conn: conn} do
       authed_conn = log_in_operator(conn)
+      session = Plug.Conn.get_session(authed_conn)
+      {:ok, operator} = Auth.verify_session_digest(session)
+      BeamWeb.Endpoint.subscribe(session["live_socket_id"])
       logout_conn = delete(authed_conn, ~p"/auth/session")
+      assert_receive %Phoenix.Socket.Broadcast{event: "disconnect"}
+      assert {:error, :unauthorized} = Auth.verify_session_digest(session)
+      assert {:error, :unauthorized} = Auth.authorize(operator, :run_preflight, :system)
       assert redirected_to(logout_conn) == "/unlock"
 
       after_logout = get(recycle(logout_conn), ~p"/setup")
@@ -199,6 +283,8 @@ defmodule BeamWeb.M0AuthTest do
       js_conn = get(conn, "/assets/app.js")
       assert js_conn.status == 200
       assert js_conn.resp_body =~ "LiveSocket"
+      assert js_conn.resp_body =~ "_scheduleExpiredRetry"
+      refute js_conn.resp_body =~ "longPollFallbackMs: 2500"
 
       css_conn = get(conn, "/assets/app.css")
       assert css_conn.status == 200

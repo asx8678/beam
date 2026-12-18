@@ -1,9 +1,10 @@
 defmodule Beam.ApprovalsAndSandboxIntegrationTest do
   use Beam.DataCase, async: false
 
-  alias Beam.{Approvals, Auth, Events, Projects, Redactor, Scheduler}
+  alias Beam.{Approvals, Auth, Events, Scheduler}
   alias Beam.Auth.LocalSession
   alias Beam.Connectors.FakeAzureDevOps
+  alias Beam.Connectors.Source.FetchResult
   alias Beam.Recovery.Reconciler
   alias Beam.Sandbox.Policy
   alias Beam.Sandbox.Runners.{BlockedLocal, FakeRunner}
@@ -14,7 +15,9 @@ defmodule Beam.ApprovalsAndSandboxIntegrationTest do
     PendingDecision,
     PlanRevision,
     Project,
+    ResourceLock,
     Run,
+    RunEvent,
     Task,
     Validations
   }
@@ -143,7 +146,8 @@ defmodule Beam.ApprovalsAndSandboxIntegrationTest do
       kind: kind,
       objective: "Run check #{unique}",
       expected_deliverable: "Verified check output",
-      worker_profile: if(kind in ["reproduce", "verify"], do: "deterministic_sandbox", else: "haiku_read_only"),
+      worker_profile:
+        if(kind in ["reproduce", "verify"], do: "deterministic_sandbox", else: "haiku_read_only"),
       requires_worktree: kind == "edit",
       write_paths_json: if(kind == "edit", do: ["lib/app.ex"], else: []),
       input_refs_json: [],
@@ -174,7 +178,14 @@ defmodule Beam.ApprovalsAndSandboxIntegrationTest do
       %{run: run, plan_rev: rev} = seed_project_and_run()
       task = insert_task!(Repo, run, rev, %{logical_key: "checkout_verify", status: "ready"})
 
-      FakeAzureDevOps.put_fixture("Demo", "Shop", "fixtures", @ext_sha, "/checkout/order.json", ~s({"total": 900}))
+      FakeAzureDevOps.put_fixture(
+        "Demo",
+        "Shop",
+        "fixtures",
+        @ext_sha,
+        "/checkout/order.json",
+        ~s({"total": 900})
+      )
 
       Phoenix.PubSub.subscribe(Beam.PubSub, Events.approvals_topic())
       Phoenix.PubSub.subscribe(Beam.PubSub, Events.run_topic(run.id))
@@ -204,7 +215,9 @@ defmodule Beam.ApprovalsAndSandboxIntegrationTest do
       reloaded_task = Repo.get!(Task, task.id)
       assert reloaded_task.status == "awaiting_approval"
 
-      assert_receive {:approvals_updated, %{event_type: "decision_requested", entity_id: entity_id}}
+      assert_receive {:approvals_updated,
+                      %{event_type: "decision_requested", entity_id: entity_id}}
+
       assert entity_id == decision.id
       assert_receive {:run_event, %{event_type: "decision_requested"}}
 
@@ -369,7 +382,14 @@ defmodule Beam.ApprovalsAndSandboxIntegrationTest do
         %{run: run, plan_rev: rev} = seed_project_and_run(Repo)
         task = insert_task!(Repo, run, rev, %{logical_key: "fetch_vs_deny", status: "ready"})
 
-        FakeAzureDevOps.put_fixture("Demo", "Shop", "fixtures", @ext_sha, "/checkout/order.json", ~s({"ok": true}))
+        FakeAzureDevOps.put_fixture(
+          "Demo",
+          "Shop",
+          "fixtures",
+          @ext_sha,
+          "/checkout/order.json",
+          ~s({"ok": true})
+        )
 
         {:ok, decision} =
           Approvals.create_request(%{
@@ -390,7 +410,10 @@ defmodule Beam.ApprovalsAndSandboxIntegrationTest do
                operator,
                decision.id,
                :fetch_once,
-               %{request_id: "race-fetch", expected_binding_digest: decision.request_binding_digest},
+               %{
+                 request_id: "race-fetch",
+                 expected_binding_digest: decision.request_binding_digest
+               },
                fixtures_dir: fixtures_dir
              )}
           end)
@@ -404,12 +427,16 @@ defmodule Beam.ApprovalsAndSandboxIntegrationTest do
                operator,
                decision.id,
                :deny,
-               %{request_id: "race-deny", expected_binding_digest: decision.request_binding_digest},
+               %{
+                 request_id: "race-deny",
+                 expected_binding_digest: decision.request_binding_digest
+               },
                fixtures_dir: fixtures_dir
              )}
           end)
 
-        [{:fetch, fetch_res}, {:deny, deny_res}] = Elixir.Task.await_many([t_fetch, t_deny], 15_000)
+        [{:fetch, fetch_res}, {:deny, deny_res}] =
+          Elixir.Task.await_many([t_fetch, t_deny], 15_000)
 
         case {fetch_res, deny_res} do
           {{:ok, _}, {:error, {:already_decided, "approved_consumed"}}} ->
@@ -429,7 +456,9 @@ defmodule Beam.ApprovalsAndSandboxIntegrationTest do
   end
 
   describe "denial, expiry, drift invalidation, and nullable task_id decisions" do
-    test "denial leaves dependent check unverified while independent work continues", %{operator: operator} do
+    test "denial leaves dependent check unverified while independent work continues", %{
+      operator: operator
+    } do
       %{run: run, plan_rev: rev} = seed_project_and_run()
       dependent = insert_task!(Repo, run, rev, %{logical_key: "dependent_check", status: "ready"})
 
@@ -547,7 +576,9 @@ defmodule Beam.ApprovalsAndSandboxIntegrationTest do
       assert denied_run_dec.status == "denied"
     end
 
-    test "commit drift, policy_version drift, and input drift invalidate pending approvals", %{operator: operator} do
+    test "commit drift, policy_version drift, and input drift invalidate pending approvals", %{
+      operator: operator
+    } do
       %{project: project, run: run, plan_rev: rev} = seed_project_and_run()
       t_commit = insert_task!(Repo, run, rev, %{logical_key: "drift_commit", status: "ready"})
       t_inputs = insert_task!(Repo, run, rev, %{logical_key: "drift_inputs", status: "ready"})
@@ -613,7 +644,9 @@ defmodule Beam.ApprovalsAndSandboxIntegrationTest do
         })
 
       # Simulate direct DB bump to exercise live drift check inside Approvals.decide
-      Repo.query!("UPDATE projects SET policy_version = policy_version + 1 WHERE id = ?1", [project.id])
+      Repo.query!("UPDATE projects SET policy_version = policy_version + 1 WHERE id = ?1", [
+        project.id
+      ])
 
       assert {:error, :decision_invalidated_drift} =
                Approvals.decide(operator, d_policy.id, :fetch_once, %{
@@ -660,7 +693,10 @@ defmodule Beam.ApprovalsAndSandboxIntegrationTest do
             operator,
             decision.id,
             :fetch_once,
-            %{request_id: "crash-fetch-req", expected_binding_digest: decision.request_binding_digest},
+            %{
+              request_id: "crash-fetch-req",
+              expected_binding_digest: decision.request_binding_digest
+            },
             execute_fetch: false
           )
 
@@ -676,7 +712,8 @@ defmodule Beam.ApprovalsAndSandboxIntegrationTest do
             Approvals.execute_approved_fetch(decision.id, fixtures_dir: fixtures_dir)
           end)
 
-        assert_receive {:DOWN, ^ref, :process, ^pid, {:crash_after_fetch_before_db_commit, action_id, receipt_path}},
+        assert_receive {:DOWN, ^ref, :process, ^pid,
+                        {:crash_after_fetch_before_db_commit, action_id, receipt_path}},
                        5_000
 
         assert action_id == ext_action.id
@@ -697,8 +734,12 @@ defmodule Beam.ApprovalsAndSandboxIntegrationTest do
         # Task is now 'ready' with the verified read-only fixture attached
         reloaded_task = Repo.get!(Task, task.id)
         assert reloaded_task.status == "ready"
-        assert [%{"external_action_id" => ^action_id, "read_only" => true}] = Jason.decode!(reloaded_task.input_refs_json)
-        assert Repo.get!(ArtifactRecord, reconciled_info.artifact.id).sha256_digest == reconciled_info.external_action.payload_digest
+
+        assert [%{"external_action_id" => ^action_id, "read_only" => true}] =
+                 Jason.decode!(reloaded_task.input_refs_json)
+
+        assert Repo.get!(ArtifactRecord, reconciled_info.artifact.id).sha256_digest ==
+                 reconciled_info.external_action.payload_digest
       end)
     end
   end
@@ -706,9 +747,11 @@ defmodule Beam.ApprovalsAndSandboxIntegrationTest do
   describe "blocked_no_override & fail-closed isolation enforcement" do
     test "production access and missing Linux isolation produce blocked_no_override rejecting forged override",
          %{operator: operator} do
-      %{project: project, run: run, plan_rev: rev} = seed_project_and_run()
+      %{run: run, plan_rev: rev} = seed_project_and_run()
       prod_task = insert_task!(Repo, run, rev, %{logical_key: "prod_attempt", status: "ready"})
-      iso_task = insert_task!(Repo, run, rev, %{logical_key: "missing_isolation", status: "ready"})
+
+      iso_task =
+        insert_task!(Repo, run, rev, %{logical_key: "missing_isolation", status: "ready"})
 
       # 1. Production access -> blocked_no_override
       {:blocked, blocked_prod} =
@@ -749,7 +792,9 @@ defmodule Beam.ApprovalsAndSandboxIntegrationTest do
 
       assert iso_attempt.task_id == iso_task.id
 
-      assert {:error, {:policy_blocked, %Policy.PolicyDecision{policy_rule: :missing_linux_isolation, overridable: false}}} =
+      assert {:error,
+              {:policy_blocked,
+               %Policy.PolicyDecision{policy_rule: :missing_linux_isolation, overridable: false}}} =
                VerificationRunner.run_verification(iso_task.id, iso_attempt.id,
                  runner: BlockedLocal,
                  runner_opts: [runner: BlockedLocal]
@@ -760,9 +805,507 @@ defmodule Beam.ApprovalsAndSandboxIntegrationTest do
 
       blocked_records = Approvals.list_decisions(run.id, status: "blocked_no_override")
       assert length(blocked_records) >= 2
-      assert project.id == run.project_id
-      assert Redactor.redact("safe") == "safe"
-      assert is_list(Projects.list_projects())
+    end
+  end
+
+  describe "Wave 1 regressions" do
+    test "budget_increase derives delta strictly from immutable decision binding and rejects client override or unbounded delta",
+         %{operator: operator} do
+      %{run: run} = seed_project_and_run()
+
+      # Unbounded or non-positive deltas rejected at request creation
+      assert {:error, :invalid_budget_delta} =
+               Approvals.create_request(%{
+                 run_id: run.id,
+                 decision_kind: "budget_increase",
+                 resource: %{delta: 50},
+                 agent_rationale: "Unbounded turn grab"
+               })
+
+      assert {:error, :invalid_budget_delta} =
+               Approvals.create_request(%{
+                 run_id: run.id,
+                 decision_kind: "budget_increase",
+                 resource: %{delta: 0},
+                 agent_rationale: "Zero delta"
+               })
+
+      {:ok, decision} =
+        Approvals.create_request(%{
+          run_id: run.id,
+          decision_kind: "budget_increase",
+          resource: %{delta: 1},
+          agent_rationale: "Request +1 Opus turn"
+        })
+
+      assert Jason.decode!(decision.resource_canonical)["delta"] == 1
+      prev_allowance = Repo.get!(Run, run.id).opus_turn_allowance
+
+      # Forged client delta or opus_turns_delta cannot override bound delta
+      assert {:error, :budget_delta_mismatch} =
+               Approvals.decide(operator, decision.id, :approve_once, %{
+                 request_id: "forged-delta-1",
+                 expected_binding_digest: decision.request_binding_digest,
+                 delta: 5
+               })
+
+      assert {:error, :budget_delta_mismatch} =
+               Approvals.decide(operator, decision.id, :approve_once, %{
+                 request_id: "forged-delta-2",
+                 expected_binding_digest: decision.request_binding_digest,
+                 opus_turns_delta: 9
+               })
+
+      assert Repo.get!(Run, run.id).opus_turn_allowance == prev_allowance
+      assert Repo.get!(PendingDecision, decision.id).status == "pending"
+
+      # Approving cleanly without mismatched override applies exact bound delta (+1)
+      assert {:ok, %{decision: approved}} =
+               Approvals.decide(operator, decision.id, :approve_once, %{
+                 request_id: "valid-delta-1",
+                 expected_binding_digest: decision.request_binding_digest
+               })
+
+      assert approved.status == "approved_consumed"
+      assert Repo.get!(Run, run.id).opus_turn_allowance == prev_allowance + 1
+    end
+
+    test "explicit expires_at is clamped to [30s, 900s] on all decision kinds and require_binding_digest defaults to true",
+         %{operator: operator} do
+      %{run: run, plan_rev: rev} = seed_project_and_run()
+      task = insert_task!(Repo, run, rev, %{logical_key: "ttl_clamp_task", status: "ready"})
+      now = Validations.utc_now_usec()
+
+      # General decision: too far in future clamped to +900s; too short clamped to +30s
+      {:ok, far_dec} =
+        Approvals.create_request(
+          %{
+            run_id: run.id,
+            decision_kind: "scope_expansion",
+            resource: %{scope: "far"},
+            expires_at: DateTime.add(now, 86_400, :second),
+            agent_rationale: "Long TTL attempt"
+          },
+          now_utc: now
+        )
+
+      assert DateTime.diff(far_dec.expires_at, now, :second) == 900
+
+      {:ok, short_dec} =
+        Approvals.create_request(
+          %{
+            run_id: run.id,
+            decision_kind: "scope_expansion",
+            resource: %{scope: "short"},
+            expires_at: DateTime.add(now, 5, :second),
+            agent_rationale: "Short TTL attempt"
+          },
+          now_utc: now
+        )
+
+      assert DateTime.diff(short_dec.expires_at, now, :second) == 30
+
+      # test_access_fetch also clamps explicit expires_at within [30s, 900s]
+      {:ok, fetch_dec} =
+        Approvals.create_request(
+          %{
+            run_id: run.id,
+            task_id: task.id,
+            decision_kind: "test_access_fetch",
+            check_name: "checkout_regression",
+            resource: ado_resource(),
+            expires_at: DateTime.add(now, 7200, :second),
+            agent_rationale: "Long fetch TTL attempt"
+          },
+          now_utc: now
+        )
+
+      assert DateTime.diff(fetch_dec.expires_at, now, :second) == 900
+
+      # Default require_binding_digest: true rejects interactive approval missing expected_binding_digest
+      assert {:error, :decision_invalidated_drift} =
+               Approvals.decide(operator, far_dec.id, :approve_once, %{
+                 request_id: "missing-digest-1"
+               })
+
+      assert Repo.get!(PendingDecision, far_dec.id).status == "invalidated"
+
+      # Explicit opt-out require_binding_digest: false still works when explicitly passed
+      assert {:ok, %{decision: opted_out}} =
+               Approvals.decide(
+                 operator,
+                 short_dec.id,
+                 :approve_once,
+                 %{request_id: "opt-out-digest-1"},
+                 now_utc: now,
+                 require_binding_digest: false
+               )
+
+      assert opted_out.status == "approved_consumed"
+    end
+
+    test "in_flight external_action blocks both Approvals.create_request and Approvals.decide",
+         %{operator: operator} do
+      %{run: run, plan_rev: rev} = seed_project_and_run()
+      task = insert_task!(Repo, run, rev, %{logical_key: "in_flight_guard_task", status: "ready"})
+
+      {:ok, decision} =
+        Approvals.create_request(%{
+          run_id: run.id,
+          task_id: task.id,
+          decision_kind: "test_access_fetch",
+          check_name: "checkout_regression",
+          resource: ado_resource(),
+          agent_rationale: "First request"
+        })
+
+      # Insert an in_flight external action for the same task
+      %ExternalAction{}
+      |> ExternalAction.changeset(%{
+        id: Validations.uuid7(),
+        run_id: run.id,
+        task_id: task.id,
+        pending_decision_id: decision.id,
+        action_kind: "connector_fetch",
+        idempotency_key: Validations.sha256_hex("in-flight-guard-key"),
+        candidate_commit_sha: run.candidate_commit_sha,
+        target_params_json: decision.resource_canonical,
+        status: "in_flight",
+        dispatched_at: Validations.utc_now_usec()
+      })
+      |> Repo.insert!()
+
+      # create_request MUST block while in_flight exists for task
+      assert {:error, :reconcile_uncertain_fetch_first} =
+               Approvals.create_request(%{
+                 run_id: run.id,
+                 task_id: task.id,
+                 decision_kind: "test_access_fetch",
+                 check_name: "checkout_regression",
+                 resource: ado_resource(),
+                 agent_rationale: "Duplicate while in_flight"
+               })
+
+      # decide MUST block while in_flight exists for task/decision
+      assert {:error, :reconcile_uncertain_fetch_first} =
+               Approvals.decide(operator, decision.id, :fetch_once, %{
+                 request_id: "decide-while-in-flight",
+                 expected_binding_digest: decision.request_binding_digest
+               })
+    end
+
+    test "finalize_reconciled_fetch rejects outside fixture_path, symlinks, mismatched resource_canonical, and oversized payloads",
+         %{operator: operator, fixtures_dir: fixtures_dir} do
+      %{run: run, plan_rev: rev} = seed_project_and_run()
+      task = insert_task!(Repo, run, rev, %{logical_key: "receipt_verify_task", status: "ready"})
+
+      {:ok, decision} =
+        Approvals.create_request(%{
+          run_id: run.id,
+          task_id: task.id,
+          decision_kind: "test_access_fetch",
+          check_name: "checkout_regression",
+          resource: ado_resource(),
+          agent_rationale: "Receipt verification test"
+        })
+
+      {:ok, %{external_action: ext_action}} =
+        Approvals.decide(
+          operator,
+          decision.id,
+          :fetch_once,
+          %{
+            request_id: "receipt-verify-req",
+            expected_binding_digest: decision.request_binding_digest
+          },
+          execute_fetch: false
+        )
+
+      valid_body = ~s({"ok": true})
+      valid_sha = Validations.sha256_hex(valid_body)
+      canonical = Jason.decode!(ext_action.target_params_json)
+
+      # 1. Path outside fixtures_dir rejected
+      outside_dir =
+        Path.join(
+          System.tmp_dir!(),
+          "beam_outside_#{System.unique_integer([:positive, :monotonic])}"
+        )
+
+      File.mkdir_p!(outside_dir)
+      outside_file = Path.join(outside_dir, valid_sha)
+      File.write!(outside_file, valid_body)
+      on_exit(fn -> File.rm_rf(outside_dir) end)
+
+      outside_res = %FetchResult{
+        connector: "azure_devops",
+        external_action_id: ext_action.id,
+        resource_canonical: canonical,
+        fixture_path: outside_file,
+        receipt_path: Path.join([fixtures_dir, "receipts", "#{ext_action.id}.json"]),
+        content_sha256: valid_sha,
+        byte_size: byte_size(valid_body),
+        format: :json,
+        fetched_at: Validations.utc_now_usec(),
+        reconciled_from_receipt: true
+      }
+
+      assert {:error, {:fixture_verification_failed, :fixture_path_outside_fixtures_dir}} =
+               Approvals.finalize_reconciled_fetch(ext_action.id, outside_res,
+                 fixtures_dir: fixtures_dir
+               )
+
+      # 2. Symlink inside fixtures_dir rejected
+      symlink_path = Path.join(fixtures_dir, valid_sha)
+      :ok = File.ln_s(outside_file, symlink_path)
+
+      symlink_res = %{outside_res | fixture_path: symlink_path}
+
+      assert {:error, {:fixture_verification_failed, {:invalid_fixture_file_type, :symlink}}} =
+               Approvals.finalize_reconciled_fetch(ext_action.id, symlink_res,
+                 fixtures_dir: fixtures_dir
+               )
+
+      File.rm!(symlink_path)
+
+      # 3. Mismatched resource_canonical rejected
+      real_fixture = Path.join(fixtures_dir, valid_sha)
+      File.write!(real_fixture, valid_body)
+
+      tampered_canonical_res = %{
+        outside_res
+        | fixture_path: real_fixture,
+          resource_canonical: Map.put(canonical, "path", "/checkout/other.json")
+      }
+
+      assert {:error, {:fixture_verification_failed, :resource_canonical_mismatch}} =
+               Approvals.finalize_reconciled_fetch(ext_action.id, tampered_canonical_res,
+                 fixtures_dir: fixtures_dir
+               )
+
+      # 4. Payload exceeding hard 10 MiB ceiling rejected
+      oversized_res = %{outside_res | fixture_path: real_fixture, byte_size: 11 * 1024 * 1024}
+
+      assert {:error, {:fixture_verification_failed, {:payload_too_large, _}}} =
+               Approvals.finalize_reconciled_fetch(ext_action.id, oversized_res,
+                 fixtures_dir: fixtures_dir,
+                 max_bytes: 50 * 1024 * 1024
+               )
+
+      assert Repo.get!(ExternalAction, ext_action.id).status == "planned"
+    end
+
+    test "effort_mismatch_fallback approval clears effort_mismatch_json, downgrades to Haiku standard (0 silent Opus), and unblocks task",
+         %{operator: operator} do
+      %{run: run, plan_rev: rev} = seed_project_and_run()
+
+      effort_task =
+        insert_task!(Repo, run, rev, %{
+          logical_key: "effort_blocked_task",
+          kind: "investigate",
+          status: "ready"
+        })
+
+      policy_task =
+        insert_task!(Repo, run, rev, %{logical_key: "policy_blocked_task", status: "ready"})
+
+      # Create an unrelated policy-blocked task that MUST remain blocked!
+      {:blocked, _policy_block} =
+        Approvals.create_request(%{
+          run_id: run.id,
+          task_id: policy_task.id,
+          decision_kind: "test_access_fetch",
+          check_name: "checkout_regression",
+          target_env: "production",
+          resource: ado_resource(),
+          agent_rationale: "Unrelated production block"
+        })
+
+      mismatch = Jason.encode!(%{"requested_effort" => "max", "active_effort" => "default"})
+
+      Repo.query!(
+        """
+        UPDATE runs
+        SET effort_mismatch_json = ?1,
+            effort_fallback_policy = 'block_and_ask',
+            active_planner = 'haiku_max',
+            requested_effort = 'max',
+            active_effort = 'default',
+            status = 'blocked',
+            blocker_summary = 'ACP effort mismatch'
+        WHERE id = ?2
+        """,
+        [mismatch, run.id]
+      )
+
+      {:ok, decision} =
+        Approvals.create_request(%{
+          run_id: run.id,
+          task_id: effort_task.id,
+          decision_kind: "effort_mismatch_fallback",
+          agent_rationale:
+            "Haiku Max unavailable; request operator approval to downgrade to Haiku standard"
+        })
+
+      assert Repo.get!(Task, effort_task.id).status == "awaiting_approval"
+
+      # Forged silent-Opus fallback parameter is rejected
+      assert {:error, :silent_opus_fallback_forbidden} =
+               Approvals.decide(operator, decision.id, :approve_once, %{
+                 request_id: "forged-opus-fallback",
+                 expected_binding_digest: decision.request_binding_digest,
+                 effort_fallback_policy: "escalate_to_opus"
+               })
+
+      assert Repo.get!(PendingDecision, decision.id).status == "pending"
+
+      # Valid approval atomically clears mismatch, sets downgrade_to_haiku_standard, unblocks task, emits audit event
+      assert {:ok, %{decision: approved, events: events}} =
+               Approvals.decide(operator, decision.id, :approve_once, %{
+                 request_id: "approve-effort-fallback",
+                 expected_binding_digest: decision.request_binding_digest
+               })
+
+      assert approved.status == "approved_consumed"
+      assert Enum.any?(events, &(&1.event_type == "effort_mismatch_resolved"))
+
+      updated_run = Repo.get!(Run, run.id)
+      assert is_nil(updated_run.effort_mismatch_json)
+      assert updated_run.effort_fallback_policy == "downgrade_to_haiku_standard"
+      assert updated_run.active_planner == "haiku_5_5"
+      assert updated_run.status == "running"
+      assert updated_run.opus_turn_allowance == 0
+      assert updated_run.opus_turns_spent == 0
+
+      assert Repo.get!(Task, effort_task.id).status == "ready"
+      assert Repo.get!(Task, policy_task.id).status == "blocked"
+
+      assert Repo.exists?(
+               from e in RunEvent,
+                 where: e.run_id == ^run.id and e.event_type == "effort_mismatch_resolved"
+             )
+    end
+
+    test "Verification.Runner normalizes snapshot fixture keys (path & local source_ref) and releases sandbox_slot on early errors",
+         %{fixtures_dir: fixtures_dir} do
+      %{run: run, plan_rev: rev} = seed_project_and_run()
+
+      snap1_path = Path.join(fixtures_dir, "snap_via_path.json")
+      snap2_path = Path.join(fixtures_dir, "snap_via_source_ref.json")
+      File.write!(snap1_path, ~s({"via": "path_key"}))
+      File.write!(snap2_path, ~s({"via": "source_ref_key"}))
+
+      snap_task =
+        insert_task!(Repo, run, rev, %{
+          logical_key: "verify_snapshot_keys",
+          kind: "verify",
+          input_refs_json: [
+            %{
+              "kind" => "local_snapshot",
+              "name" => "s1",
+              "path" => snap1_path,
+              "sha256" => Validations.sha256_hex(~s({"via": "path_key"}))
+            },
+            %{"kind" => "local_snapshot", "name" => "s2", "source_ref" => snap2_path},
+            %{"kind" => "metadata_uri", "source_ref" => "snapshot://virtual/ignored"}
+          ]
+        })
+
+      {:ok, %{attempt: snap_attempt}} = Scheduler.claim_next_task(run.id)
+      assert snap_attempt.task_id == snap_task.id
+
+      FakeRunner.script_outcome("checkout_regression", fn spec ->
+        FakeRunner.evaluate_disposable_fixtures(spec, fn files ->
+          joined = files |> Map.values() |> Enum.join("\n")
+
+          if String.contains?(joined, "path_key") and String.contains?(joined, "source_ref_key") do
+            {:pass, "mounted both path and source_ref snapshots"}
+          else
+            {:fail, "missing expected snapshots: #{inspect(files)}"}
+          end
+        end)
+      end)
+
+      assert {:ok, verify_res} =
+               VerificationRunner.run_verification(snap_task.id, snap_attempt.id)
+
+      assert verify_res.passed? == true
+      assert is_nil(Repo.get!(ResourceLock, "sandbox_slot").owner_attempt_id)
+
+      # Early error (unregistered check name) MUST release sandbox_slot cleanly
+      bad_task =
+        insert_task!(Repo, run, rev, %{
+          logical_key: "verify_unregistered_check",
+          kind: "verify",
+          check_name: "nonexistent_check"
+        })
+
+      {:ok, %{attempt: bad_attempt}} = Scheduler.claim_next_task(run.id)
+      assert bad_attempt.task_id == bad_task.id
+      assert Repo.get!(ResourceLock, "sandbox_slot").owner_attempt_id == bad_attempt.id
+
+      assert {:error, {:unregistered_check, "nonexistent_check"}} =
+               VerificationRunner.run_verification(bad_task.id, bad_attempt.id)
+
+      assert is_nil(Repo.get!(ResourceLock, "sandbox_slot").owner_attempt_id)
+      assert Repo.get!(Task, bad_task.id).status == "failed"
+    end
+
+    @tag :wal_db
+    test "Reconciler recovers planned pre-dispatch connector_fetch once without deadlocking task",
+         %{operator: operator, fixtures_dir: fixtures_dir} do
+      with_wal_db(fn _repo_pid ->
+        %{run: run, plan_rev: rev} = seed_project_and_run(Repo)
+        task = insert_task!(Repo, run, rev, %{logical_key: "planned_fetch_task", status: "ready"})
+
+        FakeAzureDevOps.put_fixture(
+          "Demo",
+          "Shop",
+          "fixtures",
+          @ext_sha,
+          "/checkout/order.json",
+          ~s({"planned_recovered": true})
+        )
+
+        {:ok, decision} =
+          Approvals.create_request(%{
+            run_id: run.id,
+            task_id: task.id,
+            decision_kind: "test_access_fetch",
+            check_name: "checkout_regression",
+            resource: ado_resource(),
+            agent_rationale: "Crash before dispatch"
+          })
+
+        # Commit decision as approved_consumed + external_action as 'planned', simulating crash before dispatch
+        {:ok, %{external_action: ext_action}} =
+          Approvals.decide(
+            operator,
+            decision.id,
+            :fetch_once,
+            %{
+              request_id: "planned-crash-req",
+              expected_binding_digest: decision.request_binding_digest
+            },
+            execute_fetch: false
+          )
+
+        assert ext_action.status == "planned"
+        assert FakeAzureDevOps.fetch_count() == 0
+        assert Repo.get!(Task, task.id).status == "awaiting_approval"
+
+        # Reconciler sees 'planned', checks receipt (:not_found), dispatches ONCE via execute_approved_fetch
+        {:ok, summary} = Reconciler.reconcile_all(fixtures_dir: fixtures_dir)
+        assert FakeAzureDevOps.fetch_count() == 1
+        assert [{action_id, {:ok, fetched}}] = summary.reconciled_fetches
+        assert action_id == ext_action.id
+        assert fetched.external_action.status == "succeeded"
+
+        # Task is unblocked and ready with fixture attached!
+        reloaded = Repo.get!(Task, task.id)
+        assert reloaded.status == "ready"
+        assert [%{"external_action_id" => ^action_id}] = Jason.decode!(reloaded.input_refs_json)
+      end)
     end
   end
 end

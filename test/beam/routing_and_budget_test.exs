@@ -1,7 +1,7 @@
 defmodule Beam.RoutingAndBudgetTest do
   use Beam.DataCase, async: false
 
-  alias Beam.{Auth, Budget, Repo}
+  alias Beam.{Auth, Budget, Events, Repo}
   alias Beam.ACP.Client.Mismatch
   alias Beam.ACP.UsageReport
   alias Beam.Auth.LocalSession
@@ -169,7 +169,9 @@ defmodule Beam.RoutingAndBudgetTest do
       assert Policy.base_opus_allowance("complex") == 1
       assert Policy.base_opus_allowance("critical") == 2
 
-      {:ok, init_plan} = Policy.select_planner(%{phase: :initial_assessment, risk_category: "critical"})
+      {:ok, init_plan} =
+        Policy.select_planner(%{phase: :initial_assessment, risk_category: "critical"})
+
       assert init_plan.planner == "haiku_5_5"
       assert init_plan.consumes_opus_turn == false
 
@@ -210,7 +212,9 @@ defmodule Beam.RoutingAndBudgetTest do
         available_efforts: ["default"]
       }
 
-      {:block_and_ask, blocked} = Policy.handle_effort_mismatch("haiku_max", mismatch, "block_and_ask")
+      {:block_and_ask, blocked} =
+        Policy.handle_effort_mismatch("haiku_max", mismatch, "block_and_ask")
+
       assert blocked.consumes_opus_turn == false
       assert blocked.fallback_planner == nil
       assert blocked.action == :block_and_ask
@@ -268,11 +272,17 @@ defmodule Beam.RoutingAndBudgetTest do
       assert comp.opus_turn_allowance == 1
 
       # Monotonic mid-run reassessment never downgrades
-      re = RiskEngine.reassess("critical", rules, %{goal: "Update README typo", paths: ["README.md"]})
+      re =
+        RiskEngine.reassess("critical", rules, %{goal: "Update README typo", paths: ["README.md"]})
+
       assert re.risk_category == "critical"
       assert re.elevated? == false
 
-      re2 = RiskEngine.reassess("routine", rules, %{findings: ["Changes IAM policy and RBAC permissions"]})
+      re2 =
+        RiskEngine.reassess("routine", rules, %{
+          findings: ["Changes IAM policy and RBAC permissions"]
+        })
+
       assert re2.risk_category == "critical"
       assert re2.elevated? == true
     end
@@ -327,7 +337,10 @@ defmodule Beam.RoutingAndBudgetTest do
           for idx <- 1..2 do
             Task.async(fn ->
               Repo.put_dynamic_repo(repo_pid)
-              Budget.reserve_opus_turn(run.id, "subplan-race-#{idx}", "strategy", broadcast: false)
+
+              Budget.reserve_opus_turn(run.id, "subplan-race-#{idx}", "strategy",
+                broadcast: false
+              )
             end)
           end
 
@@ -343,7 +356,9 @@ defmodule Beam.RoutingAndBudgetTest do
 
         # Retrying with the winner's same decision_id returns idempotent existing reservation
         assert {:ok, :idempotent_existing, existing} =
-                 Budget.reserve_opus_turn(run.id, winner_res.decision_id, "strategy", broadcast: false)
+                 Budget.reserve_opus_turn(run.id, winner_res.decision_id, "strategy",
+                   broadcast: false
+                 )
 
         assert existing.id == winner_res.id
 
@@ -409,9 +424,14 @@ defmodule Beam.RoutingAndBudgetTest do
       assert Repo.get!(Run, run.id).opus_final_review_candidate_sha == @cand_sha_1
 
       # Seed candidate verification evidence, preserved evidence, and baseline reproducer
-      ev_old = seed_evidence!(run, rev, %{commit_sha: @cand_sha_1, evidence_kind: "verification_check"})
-      ev_preserved = seed_evidence!(run, rev, %{commit_sha: @cand_sha_1, evidence_kind: "diff_measurement"})
-      ev_repro = seed_evidence!(run, rev, %{commit_sha: @base_sha, evidence_kind: "reproduction_failure"})
+      ev_old =
+        seed_evidence!(run, rev, %{commit_sha: @cand_sha_1, evidence_kind: "verification_check"})
+
+      ev_preserved =
+        seed_evidence!(run, rev, %{commit_sha: @cand_sha_1, evidence_kind: "diff_measurement"})
+
+      ev_repro =
+        seed_evidence!(run, rev, %{commit_sha: @base_sha, evidence_kind: "reproduction_failure"})
 
       # Advance candidate commit -> invalidates old evidence, expires review, creates human_critical_review decision
       {:ok, drift} =
@@ -424,10 +444,15 @@ defmodule Beam.RoutingAndBudgetTest do
       assert drift.run.human_critical_review_candidate_sha == nil
       assert drift.expired_reviews_count == 1
       assert drift.invalidated_evidence_count == 1
-      assert %PendingDecision{decision_kind: "human_critical_review", status: "pending"} = drift.human_review_decision
+
+      assert %PendingDecision{decision_kind: "human_critical_review", status: "pending"} =
+               drift.human_review_decision
 
       assert Repo.get!(BudgetReservation, rev_res.id).status == "expired_candidate_changed"
-      assert Repo.get!(EvidenceItem, ev_old.id).applicability_status == "invalidated_commit_changed"
+
+      assert Repo.get!(EvidenceItem, ev_old.id).applicability_status ==
+               "invalidated_commit_changed"
+
       assert Repo.get!(EvidenceItem, ev_preserved.id).applicability_status == "valid"
       assert Repo.get!(EvidenceItem, ev_repro.id).applicability_status == "valid"
 
@@ -447,7 +472,9 @@ defmodule Beam.RoutingAndBudgetTest do
           opus_turn_allowance: 2
         })
 
-      ev = seed_evidence!(pr_run, rev, %{commit_sha: @head_sha, evidence_kind: "reviewer_verdict"})
+      ev =
+        seed_evidence!(pr_run, rev, %{commit_sha: @head_sha, evidence_kind: "reviewer_verdict"})
+
       new_head = String.duplicate("f", 40)
 
       {:ok, res} = Budget.on_pr_head_changed(pr_run.id, new_head)
@@ -492,7 +519,9 @@ defmodule Beam.RoutingAndBudgetTest do
       assert hold.metering_state == "delayed_pending"
 
       # Barrier is cleared; remaining 1 turn is reserved strictly for final_review
-      assert {:ok, final_res} = Budget.reserve_opus_turn(run.id, "dec-after-reconcile", "final_review")
+      assert {:ok, final_res} =
+               Budget.reserve_opus_turn(run.id, "dec-after-reconcile", "final_review")
+
       assert final_res.status == "reserved"
     end
 
@@ -515,7 +544,9 @@ defmodule Beam.RoutingAndBudgetTest do
         })
 
       assert {:error, :credit_threshold_reached} =
-               Budget.reserve_opus_turn(run.id, "dec-threshold-stop", "strategy", est_opus_micros: 200_000)
+               Budget.reserve_opus_turn(run.id, "dec-threshold-stop", "strategy",
+                 est_opus_micros: 200_000
+               )
 
       events = Repo.all(from e in RunEvent, where: e.run_id == ^run.id, select: e.event_type)
       assert "paid_dispatch_stopped_credit_threshold" in events
@@ -552,10 +583,14 @@ defmodule Beam.RoutingAndBudgetTest do
       end
 
       # Idempotent request_id dedup
-      {:ok, run1} = Budget.increase_opus_budget(run.id, %{delta: 1, request_id: "req-inc-1"}, operator)
+      {:ok, run1} =
+        Budget.increase_opus_budget(run.id, %{delta: 1, request_id: "req-inc-1"}, operator)
+
       assert run1.opus_turn_allowance == 3
 
-      {:ok, run2} = Budget.increase_opus_budget(run.id, %{delta: 1, request_id: "req-inc-1"}, operator)
+      {:ok, run2} =
+        Budget.increase_opus_budget(run.id, %{delta: 1, request_id: "req-inc-1"}, operator)
+
       assert run2.opus_turn_allowance == 3
 
       # Parameter tampering under reused request_id rejected
@@ -580,6 +615,154 @@ defmodule Beam.RoutingAndBudgetTest do
       assert reviewed.human_critical_review_candidate_sha == @cand_sha_1
     end
 
+    test "settle_reservation_usage clears metering_delayed, human critical review satisfies reserve guard, increase_opus_budget closes decisions, and release_attempt_estimate_holds clears holds" do
+      %{run: run, rev: rev} =
+        seed_run!(%{
+          risk_category: "critical",
+          opus_turn_allowance: 2,
+          candidate_commit_sha: @cand_sha_1
+        })
+
+      operator = authorized_operator()
+
+      # 1. Delayed Opus turn sets metering_delayed = true; settling via reconcile_uncertain_turn clears it!
+      {:ok, res1} = Budget.reserve_opus_turn(run.id, "dec-delay-1", "strategy")
+      {:ok, _} = Budget.mark_turn_dispatched(res1.id)
+      {:ok, _} = Budget.mark_turn_uncertain(res1.id)
+
+      # Set metering_delayed = true on hold & run
+      {:ok, _} =
+        Budget.settle_reported_credits(run.id, %{
+          budget_reservation_id: res1.id,
+          metering_delayed: true
+        })
+
+      assert Repo.get!(Run, run.id).metering_delayed == true
+
+      # Now reconcile with actual reported credits -> must clear metering_delayed!
+      {:ok, _} =
+        Budget.reconcile_uncertain_turn(res1.id,
+          usage: %UsageReport{
+            model: "opus_5_5",
+            effort: "low",
+            reported_credits_micros: 140_000,
+            provider_usage_id: "usage-clear-delay-1",
+            metering_status: :reported
+          }
+        )
+
+      reloaded_after_settle = Repo.get!(Run, run.id)
+      assert reloaded_after_settle.metering_delayed == false
+      assert reloaded_after_settle.credits_estimated_outstanding_micros == 0
+      assert reloaded_after_settle.credits_reported_total_micros == 140_000
+
+      # 2. With 1 remaining Opus turn on Critical run, strategy is blocked until human_critical_review is recorded
+      assert {:error, :reserved_for_final_review} =
+               Budget.reserve_opus_turn(run.id, "dec-blocked-before-human", "strategy")
+
+      {:ok, _} =
+        Budget.record_human_critical_review(
+          run.id,
+          %{candidate_commit_sha: @cand_sha_1, request_id: "hcr-unlock-1"},
+          operator
+        )
+
+      # Now human_critical_review_candidate_sha == active_sha -> remaining Opus turn IS usable for strategy!
+      assert {:ok, res2} = Budget.reserve_opus_turn(run.id, "dec-allowed-after-human", "strategy")
+      assert res2.status == "reserved"
+
+      # 3. increase_opus_budget closes pending budget_increase decisions and broadcasts :approvals_updated
+      now = Validations.utc_now_usec()
+
+      budget_dec =
+        %PendingDecision{}
+        |> PendingDecision.changeset(%{
+          run_id: run.id,
+          decision_kind: "budget_increase",
+          policy_outcome: "approval_needed",
+          policy_version: 1,
+          base_commit_sha: @base_sha,
+          candidate_commit_sha: @cand_sha_1,
+          inputs_digest: @inputs_digest,
+          request_binding_digest: Validations.sha256_hex("budget-inc-dec"),
+          action_type: "budget_increase",
+          resource_canonical: %{"delta" => 1},
+          exact_operation: "Increase Opus budget by +1",
+          what_leaves_machine: "None",
+          what_test_receives: "None",
+          agent_rationale: "Need +1 turn",
+          status: "pending",
+          expires_at: DateTime.add(now, 600, :second)
+        })
+        |> Repo.insert!()
+
+      :ok = Phoenix.PubSub.subscribe(Beam.PubSub, Events.approvals_topic())
+
+      {:ok, bumped_run} =
+        Budget.increase_opus_budget(run.id, %{delta: 1, request_id: "inc-close-dec-1"}, operator)
+
+      assert bumped_run.opus_turn_allowance == 3
+      assert Repo.get!(PendingDecision, budget_dec.id).status == "approved_consumed"
+
+      dec_id = budget_dec.id
+
+      assert_receive {:approvals_updated, %{event_type: "decision_approved", entity_id: ^dec_id}},
+                     1_000
+
+      # 4. release_attempt_estimate_holds/3 cleanly releases unsettled holds inside a tx
+      task =
+        %OrchTask{}
+        |> OrchTask.changeset(%{
+          run_id: run.id,
+          plan_revision_id: rev.id,
+          logical_key: "hold-release-t",
+          kind: "investigate",
+          objective: "Hold release test",
+          expected_deliverable: "D",
+          worker_profile: "haiku_read_only",
+          requires_worktree: false,
+          write_paths_json: "[]",
+          query_fingerprint: Validations.sha256_hex("hold-release-t"),
+          status: "claimed"
+        })
+        |> Repo.insert!()
+
+      att =
+        %TaskAttempt{}
+        |> TaskAttempt.changeset(%{
+          run_id: run.id,
+          task_id: task.id,
+          attempt_number: 1,
+          plan_revision: 1,
+          worker_node: "test@local",
+          base_commit_sha: @base_sha,
+          process_status: "running",
+          outcome_status: "in_progress",
+          estimated_credits_micros: 15_000
+        })
+        |> Repo.insert!()
+
+      {:ok, _} =
+        Budget.record_credit_estimate_hold(run.id, %{
+          task_id: task.id,
+          attempt_id: att.id,
+          model_id: "haiku_5_5",
+          effort_level: "default",
+          credits_micros: 15_000,
+          metering_state: "delayed_pending"
+        })
+
+      before_outstanding = Repo.get!(Run, run.id).credits_estimated_outstanding_micros
+      assert Repo.get!(Run, run.id).metering_delayed == true
+
+      assert {:ok, 15_000} = Budget.release_attempt_estimate_holds(Repo, run.id, att.id)
+      after_run = Repo.get!(Run, run.id)
+      assert after_run.credits_estimated_outstanding_micros == before_outstanding - 15_000
+      assert after_run.metering_delayed == false
+      # Idempotent second call releases 0
+      assert {:ok, 0} = Budget.release_attempt_estimate_holds(Repo, run.id, att.id)
+    end
+
     @tag :wal_db
     test "Opus turn and credit counters survive full repo restart against persistent SQLite WAL file" do
       tmp_dir =
@@ -590,6 +773,10 @@ defmodule Beam.RoutingAndBudgetTest do
 
       File.mkdir_p!(tmp_dir)
       db_path = Path.join(tmp_dir, "restart.db")
+      # Establish WAL before the four connections race to change the journal mode.
+      {:ok, db} = Exqlite.Sqlite3.open(db_path)
+      :ok = Exqlite.Sqlite3.execute(db, "PRAGMA journal_mode = wal;")
+      :ok = Exqlite.Sqlite3.close(db)
 
       on_exit(fn -> File.rm_rf(tmp_dir) end)
 
@@ -616,7 +803,10 @@ defmodule Beam.RoutingAndBudgetTest do
         Ecto.Migrator.run(Repo, migrations, :up, all: true, dynamic_repo: pid1, log: false)
 
         %{run: run} = seed_run!(%{risk_category: "critical", opus_turn_allowance: 2})
-        {:ok, res} = Budget.reserve_opus_turn(run.id, "dec-survive-1", "strategy", broadcast: false)
+
+        {:ok, res} =
+          Budget.reserve_opus_turn(run.id, "dec-survive-1", "strategy", broadcast: false)
+
         {:ok, _} = Budget.mark_turn_dispatched(res.id, broadcast: false)
 
         {:ok, _} =
@@ -649,7 +839,9 @@ defmodule Beam.RoutingAndBudgetTest do
 
         # Critical final review invariant survives restart
         assert {:error, :reserved_for_final_review} =
-                 Budget.reserve_opus_turn(run.id, "dec-post-restart", "strategy", broadcast: false)
+                 Budget.reserve_opus_turn(run.id, "dec-post-restart", "strategy",
+                   broadcast: false
+                 )
 
         Supervisor.stop(pid2, :normal, 5_000)
       after

@@ -96,6 +96,7 @@ defmodule BeamWeb.Auth do
       |> renew_session()
       |> put_session("operator_id", operator.id)
       |> put_session("session_id", operator.session_id)
+      |> put_session("live_socket_id", "operator:#{operator.session_id}")
       |> put_session("token_digest", operator.token_digest)
       |> assign(:current_operator, operator)
 
@@ -110,6 +111,11 @@ defmodule BeamWeb.Auth do
   Drops the operator session cookie and redirects to `/unlock`.
   """
   def log_out_operator(conn) do
+    if id = get_session(conn, :session_id) do
+      Beam.Auth.Revocations.revoke!(id)
+      BeamWeb.Endpoint.broadcast("operator:#{id}", "disconnect", %{})
+    end
+
     conn
     |> renew_session()
     |> configure_session(drop: true)
@@ -141,6 +147,34 @@ defmodule BeamWeb.Auth do
     end
   end
 
+  @doc """
+  Handles an expired or rotated operator session during a LiveView event by
+  flashing an error and redirecting cleanly to `/unlock`.
+  """
+  @spec handle_unauthorized(Phoenix.LiveView.Socket.t()) ::
+          {:noreply, Phoenix.LiveView.Socket.t()}
+  def handle_unauthorized(socket) do
+    {:noreply,
+     socket
+     |> Phoenix.LiveView.put_flash(
+       :error,
+       "Operator session is no longer authorized. Please unlock again."
+     )
+     |> Phoenix.LiveView.redirect(to: "/unlock")}
+  end
+
+  @doc """
+  Runs a LiveView event callback and converts any raised
+  `Beam.Auth.UnauthorizedError` into a clean redirect to `/unlock`.
+  """
+  @spec with_authorized_event(Phoenix.LiveView.Socket.t(), (-> term())) :: term()
+  def with_authorized_event(socket, fun) when is_function(fun, 0) do
+    fun.()
+  rescue
+    Beam.Auth.UnauthorizedError ->
+      handle_unauthorized(socket)
+  end
+
   # ---------------------------------------------------------------------------
   # Private Helpers
   # ---------------------------------------------------------------------------
@@ -151,8 +185,8 @@ defmodule BeamWeb.Auth do
         %{address: ip} ->
           if RequireLoopback.loopback_ip?(ip), do: :ok, else: {:error, :non_loopback}
 
-        nil ->
-          :ok
+        _ ->
+          {:error, :missing_peer_data}
       end
     else
       :ok
@@ -185,12 +219,14 @@ defmodule BeamWeb.Auth do
 
   defp maybe_store_return_to(conn), do: conn
 
-  defp safe_return_path?(path) when is_binary(path) do
+  @doc false
+  def safe_return_path?(path) when is_binary(path) do
     String.starts_with?(path, "/") and
       not String.starts_with?(path, "//") and
+      not String.contains?(path, "\\") and
       not String.starts_with?(path, "/unlock") and
       not String.starts_with?(path, "/auth/")
   end
 
-  defp safe_return_path?(_), do: false
+  def safe_return_path?(_), do: false
 end

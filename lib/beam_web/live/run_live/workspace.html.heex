@@ -1,0 +1,433 @@
+<!-- Main Workspace: List or Graph + Task Inspector Drawer -->
+<div class={[
+  "run-workspace grid gap-5",
+  @selected_task && "lg:grid-cols-12"
+]}>
+  <div class={if @selected_task, do: "lg:col-span-7 min-w-0", else: "min-w-0"}>
+    <%= if @view_mode == "graph" do %>
+      <RunComponents.dag_graph
+        run_id={@run.id}
+        tasks={@tasks}
+        dependencies={@dependencies}
+        dep_states={@dep_states}
+        selected_task_id={@selected_task_id}
+      />
+    <% else %>
+      <div
+        id="run-task-list"
+        class="task-list"
+      >
+        <%= if @tasks == [] do %>
+          <div class="task-empty" role="status">
+            <.icon name={:list} />
+            <strong>{if @run_terminal?, do: "No planned tasks", else: "Waiting for the first plan"}</strong>
+            <p>
+              {if @run_terminal?,
+                do: "This run ended without planned tasks.",
+                else: "Tasks will appear here as they’re created."}
+            </p>
+          </div>
+        <% else %>
+          <div class="overflow-x-auto">
+            <table class="min-w-full divide-y divide-slate-200 text-left text-xs">
+              <thead class="bg-slate-50 text-[11px] font-semibold uppercase tracking-wide text-slate-600">
+                <tr>
+                  <th scope="col" class="px-3.5 py-2.5">Task</th>
+                  <th scope="col" class="px-3.5 py-2.5">Dependencies</th>
+                  <th scope="col" class="px-3.5 py-2.5">Status</th>
+                  <th scope="col" class="px-3.5 py-2.5">Worker</th>
+                  <th scope="col" class="px-3.5 py-2.5">Latest update</th>
+                </tr>
+              </thead>
+              <tbody class="divide-y divide-slate-100 bg-white">
+                <tr
+                  :for={row <- @task_rows}
+                  id={"task-row-#{row.task.id}"}
+                  class={[
+                    "align-top transition-colors hover:bg-slate-50/80",
+                    @selected_task_id == row.task.id && "bg-sky-50/50"
+                  ]}
+                >
+                  <td class="px-3.5 py-3">
+                    <.link
+                      patch={~p"/runs/#{@run.id}?view=list&task=#{row.task.id}"}
+                      aria-current={@selected_task_id == row.task.id && "true"}
+                      class="group block rounded focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900"
+                    >
+                      <div class="task-objective">{row.task.objective}</div>
+                      <div class="task-key">
+                        {row.task.logical_key} <span>·</span> {row.task.kind}
+                      </div>
+                    </.link>
+                  </td>
+
+                  <td class="px-3.5 py-3">
+                    <%= if row.dependencies == [] do %>
+                      <span class="font-mono text-[11px] text-slate-600">None</span>
+                    <% else %>
+                      <ul class="space-y-1">
+                        <li
+                          :for={dep <- row.dependencies}
+                          class="flex flex-wrap items-center gap-1.5"
+                        >
+                          <span class="font-mono text-[11px] font-medium text-slate-800">
+                            {dep.upstream_key}
+                          </span>
+                          <span class="font-mono text-[10px] text-slate-600">
+                            ({dep.satisfaction_mode})
+                          </span>
+                          <RunComponents.status_badge status={dep.state} kind={:dependency} />
+                        </li>
+                      </ul>
+                    <% end %>
+                  </td>
+
+                  <td class="px-3.5 py-3">
+                    <div class="flex flex-col items-start gap-1">
+                      <div class="flex items-center gap-1">
+                        <span class="sr-only">Task</span>
+                        <RunComponents.status_badge status={row.task.status} kind={:task} />
+                      </div>
+                      <div
+                        :if={row.latest_attempt}
+                        class="flex items-center gap-1"
+                      >
+                        <span class="text-[10px] font-medium text-slate-600">proc</span>
+                        <RunComponents.status_badge
+                          status={row.latest_attempt.process_status}
+                          kind={:process}
+                        />
+                      </div>
+                      <div
+                        :if={row.task.finding_status != "none"}
+                        class="flex items-center gap-1"
+                      >
+                        <span class="text-[10px] font-medium text-slate-600">find</span>
+                        <RunComponents.status_badge
+                          status={row.task.finding_status}
+                          kind={:finding}
+                        />
+                      </div>
+                    </div>
+                  </td>
+
+                  <td class="px-3.5 py-3 font-mono text-[11px] text-slate-700 tabular-nums">
+                    <div>{row.task.worker_profile}</div>
+                    <div class="mt-0.5 text-slate-600">
+                      attempt {row.task.attempt_count}/{row.task.max_attempts}
+                    </div>
+                    <div
+                      :if={row.latest_attempt && row.latest_attempt.model_id}
+                      class="mt-0.5 text-[10px] text-slate-600"
+                    >
+                      {row.latest_attempt.model_id} · {row.latest_attempt.verified_effort ||
+                        row.latest_attempt.requested_effort || "default"}
+                    </div>
+                    <span
+                      :if={row.has_superseded_attempt?}
+                      class="mt-1 inline-block rounded border border-slate-300 bg-slate-100 px-1.5 py-0.5 text-[10px] text-slate-700"
+                    >
+                      superseded
+                    </span>
+                  </td>
+
+                  <td class="px-3.5 py-3 text-xs text-slate-700">
+                    <%= cond do %>
+                      <% row.active_decision != nil -> %>
+                        <div class="font-medium text-amber-950">
+                          {clean_backticks(row.active_decision.exact_operation)}
+                        </div>
+                        <p
+                          :if={row.active_decision.blocker_remediation}
+                          class="mt-0.5 text-[11px] text-slate-600"
+                        >
+                          {clean_backticks(row.active_decision.blocker_remediation)}
+                        </p>
+                      <% row.latest_evidence != nil -> %>
+                        <div>{row.latest_evidence.summary_redacted}</div>
+                        <div class="mt-1 font-mono text-[11px] text-slate-600">
+                          {row.latest_evidence.source_ref}
+                        </div>
+                      <% row.latest_attempt && is_binary(row.latest_attempt.error_summary) -> %>
+                        <div class="text-rose-800">{row.latest_attempt.error_summary}</div>
+                      <% true -> %>
+                        <span class="text-slate-600">{if row.task.status in ["pending", "ready"],
+                          do: "Awaiting execution",
+                          else: "No findings yet"}</span>
+                    <% end %>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        <% end %>
+      </div>
+    <% end %>
+  </div>
+
+  <!-- Task Inspector Drawer (?task=:task_id): slide-over overlay on < lg, sticky sidebar on >= lg -->
+  <.link
+    :if={@selected_task}
+    patch={~p"/runs/#{@run.id}?view=#{@view_mode}"}
+    aria-hidden="true"
+    tabindex="-1"
+    class="drawer-backdrop fixed inset-0 z-40 lg:hidden"
+  >
+    <span class="sr-only">Close task inspector</span>
+  </.link>
+
+  <aside
+    :if={@selected_task}
+    id="task-inspector-drawer"
+    phx-hook="FocusDrawer"
+    data-drawer-task-id={@selected_task.id}
+    role="region"
+    aria-label="Task inspector"
+    class="beam-drawer-panel fixed inset-y-0 right-0 z-50 w-full max-w-lg overflow-y-auto border-l border-slate-300 bg-white p-4 shadow-xl space-y-4 lg:sticky lg:inset-auto lg:top-20 lg:z-auto lg:col-span-5 lg:w-auto lg:max-w-none lg:max-h-[calc(100vh-6rem)] lg:self-start lg:rounded-xl lg:border lg:shadow-sm"
+  >
+    <div class="flex items-start justify-between gap-3 border-b border-slate-200 pb-3">
+      <div class="min-w-0">
+        <div class="flex flex-wrap items-center gap-2">
+          <h2 class="font-mono text-sm font-bold text-slate-950">
+            {@selected_task.logical_key}
+          </h2>
+          <span class="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-slate-700">
+            {@selected_task.kind}
+          </span>
+          <RunComponents.status_badge status={@selected_task.status} kind={:task} />
+        </div>
+        <p class="mt-1 text-xs text-slate-600">
+          Profile: <span class="font-mono text-slate-800">{@selected_task.worker_profile}</span>
+          <span :if={@selected_task.check_name}>
+            · Check: <span class="font-mono text-slate-800">{@selected_task.check_name}</span>
+          </span>
+        </p>
+      </div>
+
+      <.link
+        id="close-inspector-btn"
+        data-drawer-close
+        aria-label="Close task inspector"
+        patch={~p"/runs/#{@run.id}?view=#{@view_mode}"}
+        class="rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 transition-[background-color,transform] duration-150 ease-out hover:bg-slate-50 active:scale-[0.97] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900"
+      >
+        Close
+      </.link>
+    </div>
+
+    <dl class="space-y-3 text-xs">
+      <div>
+        <dt class="font-semibold uppercase tracking-wide text-slate-600">Objective</dt>
+        <dd class="mt-1 text-sm text-slate-900">{@selected_task.objective}</dd>
+      </div>
+
+      <div>
+        <dt class="font-semibold uppercase tracking-wide text-slate-600">
+          Expected Deliverable
+        </dt>
+        <dd class="mt-1 text-slate-800">{@selected_task.expected_deliverable}</dd>
+      </div>
+
+      <div>
+        <dt class="font-semibold uppercase tracking-wide text-slate-600">
+          Write Reservations
+        </dt>
+        <dd class="mt-1">
+          <%= if @selected_task.kind == "edit" and @selected_task_write_paths != [] do %>
+            <ul class="flex flex-wrap gap-1.5">
+              <li
+                :for={wp <- @selected_task_write_paths}
+                class="rounded border border-amber-300 bg-amber-50 px-2 py-0.5 font-mono text-[11px] text-amber-950"
+              >
+                {wp}
+              </li>
+            </ul>
+          <% else %>
+            <span
+              id="inspector-readonly-badge"
+              class="inline-flex items-center gap-1.5 rounded-md border border-emerald-300 bg-emerald-50 px-2.5 py-1 font-mono text-xs font-semibold text-emerald-950"
+            >
+              read-only · 0 writable paths
+            </span>
+          <% end %>
+        </dd>
+      </div>
+
+      <div>
+        <dt class="font-semibold uppercase tracking-wide text-slate-600">Input Refs</dt>
+        <dd class="mt-1">
+          <%= if @selected_task_input_refs == [] do %>
+            <span class="font-mono text-slate-600">None (pinned commit snapshot only)</span>
+          <% else %>
+            <ul class="space-y-1">
+              <li
+                :for={ref <- @selected_task_input_refs}
+                class="rounded bg-slate-50 px-2 py-1 font-mono text-[11px] text-slate-800 break-all"
+              >
+                {format_input_ref(ref)}
+              </li>
+            </ul>
+          <% end %>
+        </dd>
+      </div>
+    </dl>
+
+    <!-- Attempts -->
+    <div class="border-t border-slate-200 pt-3">
+      <h3 class="text-xs font-semibold uppercase tracking-wide text-slate-600">
+        Attempts ({length(@selected_task_attempts)})
+      </h3>
+      <%= if @selected_task_attempts == [] do %>
+        <p class="mt-1.5 text-xs text-slate-600">No execution attempts yet.</p>
+      <% else %>
+        <ul class="mt-2 space-y-2">
+          <li
+            :for={att <- @selected_task_attempts}
+            class="rounded-lg border border-slate-200 bg-slate-50/70 p-2.5 text-xs"
+          >
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div class="flex flex-wrap items-center gap-1.5">
+                <span class="font-mono font-semibold text-slate-950">
+                  Attempt #{att.attempt_number}
+                </span>
+                <span
+                  :if={att.outcome_status == "superseded" or not is_nil(att.superseded_at)}
+                  class="rounded border border-amber-300 bg-amber-100 px-1.5 py-0.5 font-mono text-[10px] font-semibold uppercase text-amber-950"
+                >
+                  superseded
+                </span>
+                <span
+                  :if={att.outcome_status == "late_ignored"}
+                  class="rounded border border-slate-300 bg-slate-200 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-slate-700"
+                >
+                  late_ignored
+                </span>
+              </div>
+              <span class="font-mono text-[11px] text-slate-600">rev r{att.plan_revision}</span>
+            </div>
+            <div class="mt-1.5 flex flex-wrap items-center gap-1.5">
+              <RunComponents.status_badge status={att.process_status} kind={:process} />
+              <RunComponents.status_badge status={att.outcome_status} kind={:outcome} />
+              <RunComponents.status_badge
+                :if={att.reconciliation_status != "none"}
+                status={att.reconciliation_status}
+                kind={:generic}
+              />
+            </div>
+            <div class="mt-1.5 flex flex-wrap items-center gap-2 font-mono text-[11px] text-slate-600">
+              <span :if={att.model_id}>
+                {att.model_id} ({att.verified_effort || att.requested_effort || "default"})
+              </span>
+              <RunComponents.sha_badge
+                id={"attempt-#{att.id}-base-sha"}
+                sha={att.base_commit_sha}
+                label="base"
+              />
+              <RunComponents.sha_badge
+                :if={att.result_commit_sha}
+                id={"attempt-#{att.id}-result-sha"}
+                sha={att.result_commit_sha}
+                label="result"
+              />
+            </div>
+            <p :if={att.error_summary} class="mt-1 text-rose-800">{att.error_summary}</p>
+          </li>
+        </ul>
+      <% end %>
+    </div>
+
+    <!-- Structured Evidence Citations -->
+    <div class="border-t border-slate-200 pt-3">
+      <h3 class="text-xs font-semibold uppercase tracking-wide text-slate-600">
+        Structured Evidence Citations ({length(@selected_task_evidence)})
+      </h3>
+      <%= if @selected_task_evidence == [] do %>
+        <p class="mt-1.5 text-xs text-slate-600">No evidence recorded for this task yet.</p>
+      <% else %>
+        <ul class="mt-2 space-y-2.5">
+          <li
+            :for={ev <- @selected_task_evidence}
+            class="rounded-lg border border-slate-200 bg-white p-2.5 text-xs shadow-2xs"
+          >
+            <div class="flex flex-wrap items-center justify-between gap-1.5">
+              <div class="flex flex-wrap items-center gap-1.5">
+                <span class="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-slate-700">
+                  {ev.evidence_kind}
+                </span>
+                <RunComponents.status_badge status={ev.certainty} kind={:finding} />
+                <RunComponents.status_badge status={ev.applicability_status} kind={:generic} />
+              </div>
+              <RunComponents.sha_badge id={"evidence-#{ev.id}-commit-sha"} sha={ev.commit_sha} />
+            </div>
+
+            <p class="mt-1.5 text-xs leading-relaxed text-slate-900">
+              {ev.summary_redacted}
+            </p>
+
+            <dl class="mt-2 space-y-1 border-t border-slate-100 pt-2 text-[11px]">
+              <div class="flex flex-wrap gap-1">
+                <dt class="font-semibold text-slate-600">source_ref:</dt>
+                <dd class="break-all font-mono text-slate-900">{ev.source_ref}</dd>
+              </div>
+              <div class="flex flex-wrap gap-1">
+                <dt class="font-semibold text-slate-600">observed_at:</dt>
+                <dd class="font-mono text-slate-700">
+                  {RunComponents.format_utc(ev.observed_at)}
+                </dd>
+              </div>
+              <div class="flex flex-wrap gap-1">
+                <dt class="font-semibold text-slate-600">scope:</dt>
+                <dd class="text-slate-700">{ev.scope_description}</dd>
+              </div>
+              <div
+                :if={is_binary(ev.uncertainty_notes) and ev.uncertainty_notes != ""}
+                class="flex flex-wrap gap-1"
+              >
+                <dt class="font-semibold text-amber-800">uncertainty:</dt>
+                <dd class="text-amber-950">{ev.uncertainty_notes}</dd>
+              </div>
+            </dl>
+          </li>
+        </ul>
+      <% end %>
+    </div>
+
+    <!-- Bounded Redacted Artifacts -->
+    <div class="border-t border-slate-200 pt-3">
+      <h3 class="text-xs font-semibold uppercase tracking-wide text-slate-600">
+        Bounded Redacted Artifacts ({length(@selected_task_artifacts)})
+      </h3>
+      <%= if @selected_task_artifacts == [] do %>
+        <p class="mt-1.5 text-xs text-slate-600">No artifacts attached to this task.</p>
+      <% else %>
+        <ul class="mt-2 space-y-2">
+          <li
+            :for={art <- @selected_task_artifacts}
+            class="rounded-lg border border-slate-200 bg-slate-50 p-2.5 text-xs"
+          >
+            <div class="flex flex-wrap items-center justify-between gap-1.5">
+              <span class="font-mono font-semibold text-slate-900">{art.record.artifact_kind}</span>
+              <span class="font-mono text-[11px] text-slate-600 tabular-nums">
+                {art.record.byte_size} / {art.record.max_bytes_limit} B {if art.record.was_truncated,
+                  do: "· truncated",
+                  else: ""}
+              </span>
+            </div>
+            <div class="mt-1 flex flex-wrap items-center gap-2 font-mono text-[10px] text-slate-600">
+              <span>{art.record.redaction_status}</span>
+              <RunComponents.sha_badge
+                id={"artifact-#{art.record.id}-sha256"}
+                sha={art.record.sha256_digest}
+                label="sha256"
+              />
+            </div>
+            <pre
+              :if={is_binary(art.preview) and art.preview != ""}
+              class="mt-2 max-h-40 overflow-auto rounded bg-slate-900 p-2 font-mono text-[11px] text-slate-100 whitespace-pre-wrap break-all"
+            >{art.preview}</pre>
+          </li>
+        </ul>
+      <% end %>
+    </div>
+  </aside>
+</div>

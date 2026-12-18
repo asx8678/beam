@@ -42,13 +42,13 @@ defmodule Beam.Auth do
   """
   @spec authenticate_token(term()) :: {:ok, Operator.t()} | {:error, :invalid_token}
   def authenticate_token(submitted_token) do
-    with :ok <- LocalSession.verify_token(submitted_token) do
+    with {:ok, digest} <- LocalSession.verify_token(submitted_token) do
       {:ok,
        %Operator{
          id: @owner_id,
          session_id: generate_session_id(),
          role: :local_owner,
-         token_digest: LocalSession.token_digest()
+         token_digest: digest
        }}
     end
   end
@@ -66,7 +66,7 @@ defmodule Beam.Auth do
         "token_digest" => digest
       })
       when is_binary(session_id) and session_id != "" and is_binary(digest) do
-    case LocalSession.verify_token_digest(digest) do
+    case verify_active(session_id, digest) do
       :ok ->
         {:ok,
          %Operator{
@@ -98,13 +98,19 @@ defmodule Beam.Auth do
         _resource
       )
       when is_binary(sid) and sid != "" and is_atom(action) do
-    case LocalSession.verify_token_digest(digest) do
+    case verify_active(sid, digest) do
       :ok -> :ok
       {:error, :invalid_session} -> {:error, :unauthorized}
     end
   end
 
   def authorize(_operator, _action, _resource), do: {:error, :unauthorized}
+
+  defp verify_active(id, digest) do
+    if Beam.Auth.Revocations.active?(id),
+      do: LocalSession.verify_token_digest(digest),
+      else: {:error, :invalid_session}
+  end
 
   @doc """
   Same as `authorize/3`, raising `Beam.Auth.UnauthorizedError` on failure.

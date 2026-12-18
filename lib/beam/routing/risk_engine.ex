@@ -93,16 +93,61 @@ defmodule Beam.Routing.RiskEngine do
 
     matches =
       []
-      |> match_path_rules("critical", :critical_paths, Map.get(rules, "critical_paths", []), paths)
-      |> match_path_rules("critical", :production_routing, Map.get(rules, "production_routing", []), paths)
-      |> match_path_rules("critical", :permissions_paths, Map.get(rules, "permissions_paths", []), paths)
-      |> match_path_rules("critical", :data_integrity_paths, Map.get(rules, "data_integrity_paths", []), paths)
+      |> match_path_rules(
+        "critical",
+        :critical_paths,
+        Map.get(rules, "critical_paths", []),
+        paths
+      )
+      |> match_path_rules(
+        "critical",
+        :production_routing,
+        Map.get(rules, "production_routing", []),
+        paths
+      )
+      |> match_path_rules(
+        "critical",
+        :permissions_paths,
+        Map.get(rules, "permissions_paths", []),
+        paths
+      )
+      |> match_path_rules(
+        "critical",
+        :data_integrity_paths,
+        Map.get(rules, "data_integrity_paths", []),
+        paths
+      )
       |> match_path_rules("complex", :complex_paths, Map.get(rules, "complex_paths", []), paths)
-      |> match_path_rules("complex", :shared_resources, Map.get(rules, "shared_resources", []), paths)
-      |> match_keyword_rules("critical", :critical_keywords, Map.get(rules, "critical_keywords", []), combined_text)
-      |> match_keyword_rules("critical", :production_routing_keyword, Map.get(rules, "production_routing", []), combined_text)
-      |> match_keyword_rules("complex", :complex_keywords, Map.get(rules, "complex_keywords", []), combined_text)
-      |> match_keyword_rules("complex", :shared_resources_keyword, Map.get(rules, "shared_resources", []), combined_text)
+      |> match_path_rules(
+        "complex",
+        :shared_resources,
+        Map.get(rules, "shared_resources", []),
+        paths
+      )
+      |> match_keyword_rules(
+        "critical",
+        :critical_keywords,
+        Map.get(rules, "critical_keywords", []),
+        combined_text
+      )
+      |> match_keyword_rules(
+        "critical",
+        :production_routing_keyword,
+        Map.get(rules, "production_routing", []),
+        combined_text
+      )
+      |> match_keyword_rules(
+        "complex",
+        :complex_keywords,
+        Map.get(rules, "complex_keywords", []),
+        combined_text
+      )
+      |> match_keyword_rules(
+        "complex",
+        :shared_resources_keyword,
+        Map.get(rules, "shared_resources", []),
+        combined_text
+      )
       |> match_builtin_rules(rules, paths, systems, combined_text)
       |> Enum.uniq()
 
@@ -124,7 +169,8 @@ defmodule Beam.Routing.RiskEngine do
       cond do
         allow_model_elevation? and not is_nil(proposed_risk) and
             Policy.risk_rank(proposed_risk) > Policy.risk_rank(elixir_risk) ->
-          {proposed_risk, :model_elevation, ["Model assessment elevated risk to #{proposed_risk}"]}
+          {proposed_risk, :model_elevation,
+           ["Model assessment elevated risk to #{proposed_risk}"]}
 
         matches != [] ->
           {elixir_risk, :elixir_rules, []}
@@ -161,7 +207,8 @@ defmodule Beam.Routing.RiskEngine do
   Never downgrades `current_risk_category`.
   """
   @spec reassess(Policy.risk_category(), Project.t() | map() | String.t() | nil, map()) :: map()
-  def reassess(current_risk_category, project_or_rules, new_context \\ %{}) when is_map(new_context) do
+  def reassess(current_risk_category, project_or_rules, new_context \\ %{})
+      when is_map(new_context) do
     current = Policy.normalize_risk(current_risk_category)
     assessment = classify(project_or_rules, new_context)
     effective = Policy.max_risk(current, assessment.risk_category)
@@ -198,7 +245,16 @@ defmodule Beam.Routing.RiskEngine do
   defp extract_rules(_), do: %{}
 
   defp extract_paths(context) do
-    keys = [:paths, "paths", :changed_paths, "changed_paths", :files, "files", :write_paths, "write_paths"]
+    keys = [
+      :paths,
+      "paths",
+      :changed_paths,
+      "changed_paths",
+      :files,
+      "files",
+      :write_paths,
+      "write_paths"
+    ]
 
     keys
     |> Enum.flat_map(fn k ->
@@ -227,7 +283,17 @@ defmodule Beam.Routing.RiskEngine do
 
   defp extract_texts(context) do
     scalar_keys = [:goal, "goal", :scope, "scope", :summary, "summary", :risk_notes, "risk_notes"]
-    list_keys = [:findings, "findings", :evidence_summaries, "evidence_summaries", :missing_facts, "missing_facts", :affected_systems, "affected_systems"]
+
+    list_keys = [
+      :findings,
+      "findings",
+      :evidence_summaries,
+      "evidence_summaries",
+      :missing_facts,
+      "missing_facts",
+      :affected_systems,
+      "affected_systems"
+    ]
 
     scalars =
       scalar_keys
@@ -297,9 +363,24 @@ defmodule Beam.Routing.RiskEngine do
     if use_builtins? do
       acc =
         acc
-        |> match_path_rules("critical", :default_critical_path, @default_critical_path_patterns, paths)
-        |> match_keyword_rules("critical", :default_critical_keyword, @default_critical_keywords, combined_text)
-        |> match_keyword_rules("complex", :default_complex_keyword, @default_complex_keywords, combined_text)
+        |> match_path_rules(
+          "critical",
+          :default_critical_path,
+          @default_critical_path_patterns,
+          paths
+        )
+        |> match_keyword_rules(
+          "critical",
+          :default_critical_keyword,
+          @default_critical_keywords,
+          combined_text
+        )
+        |> match_keyword_rules(
+          "complex",
+          :default_complex_keyword,
+          @default_complex_keywords,
+          combined_text
+        )
 
       if length(systems) >= 3 do
         acc ++
@@ -309,7 +390,8 @@ defmodule Beam.Routing.RiskEngine do
               rule: :multi_system_blast_radius,
               pattern: "affected_systems>=3",
               matched: Enum.join(systems, ", "),
-              reason: "Impacts #{length(systems)} systems/consumers (#{Enum.join(Enum.take(systems, 5), ", ")}) (complex)"
+              reason:
+                "Impacts #{length(systems)} systems/consumers (#{Enum.join(Enum.take(systems, 5), ", ")}) (complex)"
             }
           ]
       else

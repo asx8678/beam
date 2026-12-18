@@ -25,7 +25,7 @@ defmodule BeamWeb.SessionController do
   end
 
   def create(conn, params) do
-    submitted_token = Map.get(params, "token") || get_in(params, ["session", "token"])
+    submitted_token = extract_submitted_token(params)
 
     case Auth.authenticate_token(submitted_token) do
       {:ok, operator} ->
@@ -52,4 +52,19 @@ defmodule BeamWeb.SessionController do
     |> put_flash(:info, "Signed out of local session.")
     |> WebAuth.log_out_operator()
   end
+
+  defp extract_submitted_token(params) when is_map(params) do
+    case Map.get(params, "token") do
+      token when is_binary(token) and token != "" ->
+        token
+
+      _ ->
+        case Map.get(params, "session") do
+          session when is_map(session) -> Map.get(session, "token")
+          _ -> nil
+        end
+    end
+  end
+
+  defp extract_submitted_token(_), do: nil
 end

@@ -86,7 +86,8 @@ defmodule Beam.TestSupport.GitFixture do
   @spec create_bug_fixture(keyword()) :: map()
   def create_bug_fixture(opts \\ []) do
     files = %{
-      "README.md" => "# Pricing Fixture\n\nIntentional bug fixture for reproducer & fix verification.\n",
+      "README.md" =>
+        "# Pricing Fixture\n\nIntentional bug fixture for reproducer & fix verification.\n",
       "lib/pricing.ex" => """
       defmodule FixturePricing do
         @doc "Applies percentage discount (0..100) to integer cents."
@@ -115,7 +116,9 @@ defmodule Beam.TestSupport.GitFixture do
       """
     }
 
-    create_repo(Keyword.merge([files: files, commit_message: "Seed intentional pricing bug"], opts))
+    create_repo(
+      Keyword.merge([files: files, commit_message: "Seed intentional pricing bug"], opts)
+    )
   end
 
   @doc """

@@ -87,7 +87,11 @@ defmodule Beam.Git.Mirror do
 
     args = ["fetch", "--prune", "--no-tags", "origin" | refspecs]
 
-    case CLI.run_in_repo(mirror_path, args, Keyword.merge(cli_opts(opts), bare: true, read_only: true)) do
+    case CLI.run_in_repo(
+           mirror_path,
+           args,
+           Keyword.merge(cli_opts(opts), bare: true, read_only: true)
+         ) do
       {:ok, _} -> :ok
       {:error, reason} -> {:error, reason}
     end
@@ -100,12 +104,23 @@ defmodule Beam.Git.Mirror do
   @spec pin_commit(String.t(), String.t(), keyword()) :: {:ok, String.t()} | {:error, term()}
   def pin_commit(mirror_path, ref, opts \\ [])
       when is_binary(mirror_path) and is_binary(ref) and ref != "" do
+    effective_git_dir =
+      if File.exists?(Path.join(mirror_path, ".git/HEAD")) do
+        Path.join(mirror_path, ".git")
+      else
+        mirror_path
+      end
+
     candidates = ref_candidates(ref)
     run_opts = Keyword.merge(cli_opts(opts), bare: true, read_only: true)
 
     result =
       Enum.find_value(candidates, fn candidate ->
-        case CLI.run_in_repo(mirror_path, ["rev-parse", "--verify", "#{candidate}^{commit}"], run_opts) do
+        case CLI.run_in_repo(
+               effective_git_dir,
+               ["rev-parse", "--verify", "#{candidate}^{commit}"],
+               run_opts
+             ) do
           {:ok, out} ->
             sha = String.trim(out)
             if CLI.valid_commit_sha?(sha), do: {:ok, sha}, else: nil
@@ -219,9 +234,14 @@ defmodule Beam.Git.Mirror do
              :ok <- validate_tar_entries(entries),
              :ok <- prepare_clean_dest_dir(dest_dir),
              :ok <- extract_tar(tmp_tar, dest_dir),
+             :ok <- verify_no_phantom_pax_header(entries, dest_dir),
+             :ok <- verify_extracted_tree_safe(dest_dir),
              :ok <- verify_no_git_dir(dest_dir),
              :ok <- make_tree_readonly(dest_dir) do
-          file_count = Enum.count(entries, fn {name, _type} -> not String.ends_with?(name, "/") end)
+          file_count =
+            Enum.count(entries, fn {name, type} ->
+              type == :regular and not String.ends_with?(name, "/")
+            end)
 
           {:ok,
            %{
@@ -230,6 +250,10 @@ defmodule Beam.Git.Mirror do
              file_count: file_count,
              read_only: true
            }}
+        else
+          {:error, reason} ->
+            _ = cleanup_readonly_snapshot(dest_dir)
+            {:error, reason}
         end
       after
         _ = File.rm(tmp_tar)
@@ -290,7 +314,8 @@ defmodule Beam.Git.Mirror do
            {:ok, _} <-
              CLI.run(["init", "--bare", mirror_path], Keyword.put(cli_opts, :read_only, false)),
            run_opts = Keyword.merge(cli_opts, bare: true, read_only: false),
-           {:ok, _} <- CLI.run_in_repo(mirror_path, ["remote", "add", "origin", repo_url], run_opts) do
+           {:ok, _} <-
+             CLI.run_in_repo(mirror_path, ["remote", "add", "origin", repo_url], run_opts) do
         :ok
       end
     end
@@ -343,17 +368,95 @@ defmodule Beam.Git.Mirror do
 
   defp validate_tar_entries(entries) do
     bad =
-      Enum.find(entries, fn {name, _type} ->
-        String.starts_with?(name, "/") or
+      entries
+      |> Enum.reject(&pax_global_header?/1)
+      |> Enum.find(fn {name, type} ->
+        segments =
+          name
+          |> String.replace("\\", "/")
+          |> String.split("/", trim: true)
+
+        type not in [:regular, :directory] or
+          String.starts_with?(name, "/") or
+          String.starts_with?(name, "\\") or
           String.contains?(name, "\0") or
-          name == ".git" or
-          String.starts_with?(name, ".git/") or
-          ".." in String.split(name, "/")
+          ".." in segments or
+          Enum.any?(segments, &(String.downcase(&1) == ".git"))
       end)
 
     case bad do
-      nil -> :ok
-      {name, _} -> {:error, {:unsafe_archive_entry, name}}
+      nil ->
+        :ok
+
+      {name, type} when type in [:symlink, :link] ->
+        {:error, {:unsafe_archive_link_entry, name, type}}
+
+      {name, type} when type not in [:regular, :directory] ->
+        {:error, {:unsafe_archive_entry_type, name, type}}
+
+      {name, _} ->
+        {:error, {:unsafe_archive_entry, name}}
+    end
+  end
+
+  defp pax_global_header?({"pax_global_header", :unknown}), do: true
+  defp pax_global_header?(_), do: false
+
+  defp verify_no_phantom_pax_header(entries, dest_dir) do
+    has_pax_meta? = Enum.any?(entries, &pax_global_header?/1)
+
+    has_regular_pax_file? =
+      Enum.any?(entries, fn {name, type} -> name == "pax_global_header" and type == :regular end)
+
+    if has_pax_meta? and not has_regular_pax_file? do
+      pax_path = Path.join(dest_dir, "pax_global_header")
+
+      case File.lstat(pax_path) do
+        {:error, :enoent} -> :ok
+        {:ok, _} -> {:error, {:unsafe_extracted_pax_header, pax_path}}
+        {:error, reason} -> {:error, {:extracted_stat_failed, pax_path, reason}}
+      end
+    else
+      :ok
+    end
+  end
+
+  defp verify_extracted_tree_safe(dest_dir) do
+    walk_verify_extracted(dest_dir)
+  end
+
+  defp walk_verify_extracted(dir) do
+    case File.ls(dir) do
+      {:ok, entries} ->
+        Enum.reduce_while(entries, :ok, fn entry, :ok ->
+          path = Path.join(dir, entry)
+
+          cond do
+            String.downcase(entry) == ".git" ->
+              {:halt, {:error, :snapshot_contains_git_metadata}}
+
+            true ->
+              case File.lstat(path) do
+                {:ok, %File.Stat{type: :regular}} ->
+                  {:cont, :ok}
+
+                {:ok, %File.Stat{type: :directory}} ->
+                  case walk_verify_extracted(path) do
+                    :ok -> {:cont, :ok}
+                    {:error, reason} -> {:halt, {:error, reason}}
+                  end
+
+                {:ok, %File.Stat{type: type}} ->
+                  {:halt, {:error, {:unsafe_extracted_entry_type, path, type}}}
+
+                {:error, reason} ->
+                  {:halt, {:error, {:extracted_stat_failed, path, reason}}}
+              end
+          end
+        end)
+
+      {:error, reason} ->
+        {:error, {:extracted_ls_failed, dir, reason}}
     end
   end
 

@@ -15,11 +15,12 @@ defmodule BeamWeb.NavHooks do
     and `Events.runs_index_topic/0` on the connected WebSocket.
   """
 
+  import Ecto.Query
   import Phoenix.Component, only: [assign: 3]
   import Phoenix.LiveView, only: [attach_hook: 4, connected?: 1]
 
-  alias Beam.{Approvals, Events, Runs}
-  alias Beam.Schemas.Run
+  alias Beam.{Events, Repo, Runs}
+  alias Beam.Schemas.{PendingDecision, Run}
 
   @doc """
   Subscribes connected LiveViews to `approvals:pending` and `runs:index`,
@@ -35,7 +36,18 @@ defmodule BeamWeb.NavHooks do
       |> assign(:nav_hooks_subscribed?, subscribed?)
       |> assign(:nav_last_approval_key, nil)
       |> assign(:nav_last_run_summary_key, nil)
-      |> refresh_nav_assigns(viewed_run_id)
+      |> assign(:nav_viewed_run_id, viewed_run_id)
+      |> then(fn s ->
+        if connected?(s) do
+          refresh_nav_assigns(s, viewed_run_id)
+        else
+          s
+          |> assign(:pending_approvals_count, 0)
+          |> assign(:active_run_summary, nil)
+          |> assign(:viewed_run_summary, nil)
+          |> assign(:nav_run_summary, nil)
+        end
+      end)
       |> attach_hook(:beam_nav_info, :handle_info, &handle_nav_info/2)
       |> attach_hook(:beam_nav_params, :handle_params, &handle_nav_params/3)
 
@@ -99,8 +111,8 @@ defmodule BeamWeb.NavHooks do
   defp handle_nav_params(params, _uri, socket) do
     viewed_run_id = extract_run_id(params)
 
-    if viewed_run_id == socket.assigns[:nav_viewed_run_id] do
-      {:cont, socket}
+    if not connected?(socket) or viewed_run_id == socket.assigns[:nav_viewed_run_id] do
+      {:cont, assign(socket, :nav_viewed_run_id, viewed_run_id)}
     else
       {:cont, refresh_run_nav_assigns(socket, viewed_run_id)}
     end
@@ -164,13 +176,9 @@ defmodule BeamWeb.NavHooks do
   defp safe_pending_approvals_count do
     now = DateTime.utc_now()
 
-    Approvals.list_pending()
-    |> Enum.count(fn decision ->
-      case decision.expires_at do
-        %DateTime{} = expires_at -> DateTime.compare(expires_at, now) == :gt
-        _ -> true
-      end
-    end)
+    PendingDecision
+    |> where([d], d.status == "pending" and (is_nil(d.expires_at) or d.expires_at > ^now))
+    |> Repo.aggregate(:count)
   rescue
     _ -> 0
   catch

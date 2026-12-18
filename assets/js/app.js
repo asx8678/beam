@@ -2,6 +2,7 @@
 import "phoenix_html"
 import { Socket } from "phoenix"
 import { LiveSocket } from "phoenix_live_view"
+import { ConsoleShell, SectionLinks, WorkflowCanvas } from "./console"
 
 // ---------------------------------------------------------------------------
 // Shared DOM, Focus, Clipboard & Motion Utilities
@@ -181,6 +182,8 @@ function setCopiedFeedback(button, copiedLabel, announcement) {
   announcePolite(announcement)
 
   button._copyResetTimer = window.setTimeout(() => {
+    button._copyResetTimer = null
+    if (!button.isConnected) return
     button.removeAttribute("data-copied")
     const currentLabelTarget = button.querySelector("[data-copy-label]") || button
     if (button._copyOriginalLabel !== undefined) {
@@ -191,10 +194,9 @@ function setCopiedFeedback(button, copiedLabel, announcement) {
     } else {
       button.removeAttribute("aria-label")
     }
-    if (localLive) {
+    if (localLive && localLive.isConnected) {
       localLive.textContent = ""
     }
-    button._copyResetTimer = null
   }, 1800)
 }
 
@@ -214,8 +216,10 @@ function formatCountdown(remainingSeconds, suffix, expiredLabel) {
 // ---------------------------------------------------------------------------
 
 const Hooks = {
+  ConsoleShell, SectionLinks, WorkflowCanvas,
   CopyToClipboard: {
     mounted() {
+      this._destroyed = false
       const labelTarget = this.el.querySelector("[data-copy-label]") || this.el
       this.el._copyOriginalLabel = labelTarget.textContent
       this.el._copyOriginalAria = this.el.getAttribute("aria-label")
@@ -226,7 +230,7 @@ const Hooks = {
         if (!text) return
 
         const copied = await copyTextToClipboard(text)
-        if (!copied) return
+        if (!copied || this._destroyed || !this.el.isConnected) return
 
         const copiedLabel = this.el.dataset.copiedLabel || "Copied"
         const announcement = this.el.dataset.copiedAnnouncement || "Copied to clipboard"
@@ -245,6 +249,7 @@ const Hooks = {
     },
 
     destroyed() {
+      this._destroyed = true
       if (this._onClick) {
         this.el.removeEventListener("click", this._onClick)
       }
@@ -305,6 +310,7 @@ const Hooks = {
 
   FocusDrawer: {
     mounted() {
+      this._rafId = null
       this._opener =
         document.activeElement instanceof HTMLElement ? document.activeElement : null
       this._lastTaskId = this.el.dataset.drawerTaskId || ""
@@ -316,6 +322,8 @@ const Hooks = {
 
       if (shouldFocus) {
         this._rafId = window.requestAnimationFrame(() => {
+          this._rafId = null
+          if (!this.el.isConnected) return
           const closeBtn = this.el.querySelector("[data-drawer-close]")
           if (this.el.querySelector("[data-autofocus]")) {
             focusFirstInside(this.el, true)
@@ -328,6 +336,7 @@ const Hooks = {
       }
 
       this._onKeydown = (event) => {
+        if (document.querySelector("dialog[open]")) return
         if (event.key === "Escape") {
           if (isEditableElement(document.activeElement)) {
             return
@@ -358,8 +367,17 @@ const Hooks = {
       const nextTaskId = this.el.dataset.drawerTaskId || ""
       if (nextTaskId && nextTaskId !== this._lastTaskId) {
         this._lastTaskId = nextTaskId
+        const active = document.activeElement
+        if (active instanceof HTMLElement && !this.el.contains(active)) {
+          this._opener = active
+        }
         if (isNarrowViewport()) {
-          window.requestAnimationFrame(() => {
+          if (this._rafId) {
+            window.cancelAnimationFrame(this._rafId)
+          }
+          this._rafId = window.requestAnimationFrame(() => {
+            this._rafId = null
+            if (!this.el.isConnected) return
             const closeBtn = this.el.querySelector("[data-drawer-close]")
             if (closeBtn instanceof HTMLElement && isVisibleElement(closeBtn)) {
               closeBtn.focus()
@@ -374,6 +392,7 @@ const Hooks = {
     destroyed() {
       if (this._rafId) {
         window.cancelAnimationFrame(this._rafId)
+        this._rafId = null
       }
       if (this._onKeydown) {
         document.removeEventListener("keydown", this._onKeydown)
@@ -397,32 +416,65 @@ const Hooks = {
   CountdownTimer: {
     mounted() {
       this._timerId = null
-      this._hadPositive = false
-      this._notifiedExpired = false
+      this._retryTimerId = null
+      this._retryCount = 0
+      this._maxRetries = 5
+      this._destroyed = false
       this._startTimer()
     },
 
     updated() {
       const nextExpiresAt = this.el.dataset.expiresAt || ""
       if (nextExpiresAt !== this._expiresAtRaw) {
-        this._clearTimer()
-        this._hadPositive = false
-        this._notifiedExpired = false
+        this._clearTimers()
+        this._retryCount = 0
         this._startTimer()
       } else {
-        this._renderRemaining()
+        const remaining = this._renderRemaining()
+        if (remaining <= 0 && !this._retryTimerId && this._retryCount < this._maxRetries) {
+          this._scheduleExpiredRetry()
+        }
       }
     },
 
     destroyed() {
-      this._clearTimer()
+      this._destroyed = true
+      this._clearTimers()
     },
 
-    _clearTimer() {
+    _clearTimers() {
       if (this._timerId) {
         window.clearInterval(this._timerId)
         this._timerId = null
       }
+      if (this._retryTimerId) {
+        window.clearTimeout(this._retryTimerId)
+        this._retryTimerId = null
+      }
+    },
+
+    _notifyExpired() {
+      if (this._destroyed || !this.el.isConnected) return
+      const expiredEvent = this.el.dataset.expiredEvent || "decision_expired"
+      const decisionId = this.el.dataset.decisionId || ""
+      this._retryCount += 1
+      this.pushEvent(expiredEvent, { id: decisionId })
+      this._scheduleExpiredRetry()
+    },
+
+    _scheduleExpiredRetry() {
+      if (this._destroyed || this._retryTimerId || this._retryCount >= this._maxRetries) {
+        return
+      }
+      this._retryTimerId = window.setTimeout(() => {
+        this._retryTimerId = null
+        if (!this._destroyed && this.el.isConnected) {
+          const remaining = this._renderRemaining()
+          if (remaining <= 0) {
+            this._notifyExpired()
+          }
+        }
+      }, 2000)
     },
 
     _startTimer() {
@@ -435,21 +487,21 @@ const Hooks = {
       this._expiresMs = parsedMs
       const initialRemaining = this._renderRemaining()
 
-      if (initialRemaining > 0) {
-        this._hadPositive = true
-        this._timerId = window.setInterval(() => {
-          const remaining = this._renderRemaining()
-          if (remaining <= 0) {
-            this._clearTimer()
-            if (this._hadPositive && !this._notifiedExpired) {
-              this._notifiedExpired = true
-              const expiredEvent = this.el.dataset.expiredEvent || "decision_expired"
-              const decisionId = this.el.dataset.decisionId || ""
-              this.pushEvent(expiredEvent, { id: decisionId })
-            }
-          }
-        }, 1000)
+      if (initialRemaining <= 0) {
+        this._notifyExpired()
+        return
       }
+
+      this._timerId = window.setInterval(() => {
+        const remaining = this._renderRemaining()
+        if (remaining <= 0) {
+          if (this._timerId) {
+            window.clearInterval(this._timerId)
+            this._timerId = null
+          }
+          this._notifyExpired()
+        }
+      }, 1000)
     },
 
     _renderRemaining() {
@@ -587,7 +639,6 @@ const csrfToken = document
   ?.getAttribute("content")
 
 const liveSocket = new LiveSocket("/live", Socket, {
-  longPollFallbackMs: 2500,
   params: { _csrf_token: csrfToken },
   hooks: Hooks
 })

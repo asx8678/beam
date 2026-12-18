@@ -47,6 +47,11 @@ defmodule BeamWeb.Router do
         {BeamWeb.Auth, :ensure_authenticated},
         {BeamWeb.NavHooks, :load_nav_state}
       ] do
+      live "/overview", DashboardLive, :overview
+      live "/agents", DashboardLive, :agents
+      live "/activity", DashboardLive, :activity
+      live "/usage", DashboardLive, :usage
+      live "/settings", SetupLive, :settings
       live "/setup", SetupLive, :index
       live "/runs/new", NewRunLive, :new
       live "/runs/:id", RunLive, :show

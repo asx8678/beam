@@ -10,6 +10,78 @@ defmodule BeamWeb.CoreComponents do
 
   alias Phoenix.LiveView.JS
 
+  @paths %{
+    compose:
+      "M14 5H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-9M17.5 3.5a2.12 2.12 0 0 1 3 3L12 15l-4 1 1-4z",
+    panel: "M5 4h14q2 0 2 2v12q0 2-2 2H5q-2 0-2-2V6q0-2 2-2ZM9 4v16",
+    search: "M17 10.5a6.5 6.5 0 1 1-13 0 6.5 6.5 0 1 1 13 0ZM15 15l5.5 5.5",
+    sun:
+      "M16 12a4 4 0 1 1-8 0 4 4 0 1 1 8 0ZM12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5",
+    moon: "M20.6 13.9A9 9 0 0 1 10 3.4 9 9 0 1 0 20.6 13.9Z",
+    menu: "M3 6h18M3 12h18M3 18h18",
+    exit: "M10 4H4v16h6m5-13 5 5-5 5m5-5H9",
+    play: "M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0ZM10 8.5v7l5.5-3.5z",
+    permissions: "M12 2 3.5 6v5c0 5.5 4 8.5 8.5 11 4.5-2.5 8.5-5.5 8.5-11V6zM8 12l3 3 5-6",
+    review: "M14 3H5v18h14V8zm0 0v5h5M8 14l3 3 5-5",
+    history: "M3 4v6h6M3.5 10A9 9 0 1 1 5 18m7-11v5l3 2",
+    overview: "M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z",
+    agents:
+      "M8 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 1 0 0 7ZM2 20v-1a5 5 0 0 1 5-5h2a5 5 0 0 1 5 5v1M15 4a3.5 3.5 0 0 1 0 7m2 3a5 5 0 0 1 5 5v1",
+    activity: "M2 12h5l3-9 4 18 3-9h5",
+    usage: "M4 19v-6m5 6V5m5 14V9m5 10V3",
+    setup: "M3 5h7l2 3h9v11H3zM3 11h18",
+    settings:
+      "M10 3h4l.7 2.3 1.7 1L19 6l2 3.5-1.8 1.8v1.9L21 15l-2 3.4-2.5-.5-1.8 1L14 21h-4l-.7-2.1-1.8-1-2.5.5L3 15l1.8-1.8v-1.9L3 9.5 5 6l2.6.3 1.7-1zM15 12a3 3 0 1 1-6 0 3 3 0 1 1 6 0Z",
+    next: "m9 6 6 6-6 6",
+    down: "m6 9 6 6 6-6",
+    arrow: "M4 12h16m-7-7 7 7-7 7",
+    plus: "M5 12h14M12 5v14",
+    copy: "M9 9h11v12H9zM15 5V3H4v12h1",
+    branch:
+      "M6 3v12m0 0c0-6 12 0 12-7M9 18a3 3 0 1 1-6 0 3 3 0 1 1 6 0ZM21 5a3 3 0 1 1-6 0 3 3 0 1 1 6 0Z",
+    pull:
+      "M5 8v8m3 3a3 3 0 1 1-6 0 3 3 0 1 1 6 0ZM8 5a3 3 0 1 1-6 0 3 3 0 1 1 6 0ZM21 19a3 3 0 1 1-6 0 3 3 0 1 1 6 0ZM18 16V9q0-4-4-4h-2m3-3-3 3 3 3",
+    limits: "M3 7h5m4 0h9M3 17h9m4 0h5M8 4h4v6H8zM12 14h4v6h-4z",
+    sources: "m2 7 10-5 10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5",
+    list: "M4 6h.5M4 12h.5M4 18h.5M9 6h12M9 12h12M9 18h12",
+    graph: "M3 3h6v6H3zM15 15h6v6h-6zM6 9v5a4 4 0 0 0 4 4h5M15 3h6v6h-6zM9 6h6",
+    terminal: "m4 6 6 6-6 6m9 0h7",
+    check: "m5 12 4 4L19 6",
+    lock: "M5 10h14v11H5zM8 10V7a4 4 0 1 1 8 0v3m-4 5v2"
+  }
+
+  attr :name, :atom, values: Map.keys(@paths), required: true
+  attr :class, :string, default: nil
+
+  def icon(assigns) do
+    assigns = assign(assigns, :path, Map.fetch!(@paths, assigns.name))
+
+    ~H"""
+    <svg
+      class={["glyph", @class]}
+      aria-hidden="true"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.7"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+    >
+      <path d={@path} />
+    </svg>
+    """
+  end
+
+  def beam_mark(assigns) do
+    ~H"""
+    <svg aria-hidden="true" class="beam-mark" viewBox="0 0 32 32" fill="currentColor">
+      <path d="M2 26 13 4h7L9 26z" opacity=".55" />
+      <path d="M11 26 22 4h7L18 26z" />
+      <path d="m20 26 6-12h6l-6 12z" opacity=".8" />
+    </svg>
+    """
+  end
+
   @doc """
   Renders flash notices.
 
@@ -159,17 +231,8 @@ defmodule BeamWeb.CoreComponents do
 
     ~H"""
     <span
-      class={[
-        "inline-flex items-center gap-1.5 rounded-full border leading-tight font-medium tracking-tight",
-        @has_status? && @inner_block == [] && "px-2 py-0.5 font-mono text-[11px]",
-        (not @has_status? or @inner_block != []) && "px-2.5 py-0.5 text-xs",
-        @resolved_tone == :neutral && "border-slate-300 bg-slate-100 text-slate-800",
-        @resolved_tone == :ok && "border-emerald-300 bg-emerald-50 text-emerald-900",
-        @resolved_tone == :warn && "border-amber-300 bg-amber-50 text-amber-950",
-        @resolved_tone == :danger && "border-rose-300 bg-rose-50 text-rose-950",
-        @resolved_tone == :info && "border-sky-300 bg-sky-50 text-sky-900",
-        @class
-      ]}
+      class={["status-tag", @class]}
+      data-tone={@resolved_tone}
       data-status-kind={@has_status? && @kind}
       data-status-value={@has_status? && @status}
     >
@@ -295,16 +358,7 @@ defmodule BeamWeb.CoreComponents do
     ~H"""
     <button
       type={@type}
-      class={[
-        "inline-flex items-center justify-center gap-2 rounded-md px-3.5 py-2 text-sm font-medium transition-[background-color,border-color,transform] duration-150 ease-out active:scale-[0.97] focus:outline-2 focus:outline-transparent focus-visible:ring-2 focus-visible:ring-offset-1 disabled:cursor-not-allowed disabled:opacity-50 disabled:active:scale-100",
-        @variant == :primary &&
-          "bg-slate-900 text-white hover:bg-slate-800 disabled:hover:bg-slate-900 focus-visible:ring-slate-900",
-        @variant == :secondary &&
-          "border border-slate-300 bg-white text-slate-800 hover:bg-slate-50 disabled:hover:bg-white focus-visible:ring-slate-500",
-        @variant == :danger &&
-          "bg-rose-700 text-white hover:bg-rose-800 disabled:hover:bg-rose-700 focus-visible:ring-rose-600",
-        @class
-      ]}
+      class={["btn", "btn-#{@variant}", @class]}
       {@rest}
     >
       {render_slot(@inner_block)}
@@ -321,14 +375,11 @@ defmodule BeamWeb.CoreComponents do
 
   def card(assigns) do
     ~H"""
-    <section class={[
-      "rounded-xl border border-slate-200 bg-white shadow-xs",
-      @class
-    ]}>
-      <div :if={@header != []} class="border-b border-slate-200 px-5 py-3.5">
+    <section class={["panel", @class]}>
+      <div :if={@header != []} class="panel-header">
         {render_slot(@header)}
       </div>
-      <div class="p-5">
+      <div class="panel-body">
         {render_slot(@inner_block)}
       </div>
     </section>
@@ -345,16 +396,14 @@ defmodule BeamWeb.CoreComponents do
 
   def page_header(assigns) do
     ~H"""
-    <header class={["mb-6 flex flex-wrap items-start justify-between gap-4", @class]}>
+    <header class={["page-heading", @class]}>
       <div>
-        <h1 class="text-xl font-semibold tracking-tight text-slate-950">
-          {render_slot(@inner_block)}
-        </h1>
-        <p :if={@subtitle != []} class="mt-1 text-sm text-slate-600">
+        <h1>{render_slot(@inner_block)}</h1>
+        <div :if={@subtitle != []} class="page-description">
           {render_slot(@subtitle)}
-        </p>
+        </div>
       </div>
-      <div :if={@actions != []} class="flex flex-wrap items-center gap-2">
+      <div :if={@actions != []} class="page-actions">
         {render_slot(@actions)}
       </div>
     </header>

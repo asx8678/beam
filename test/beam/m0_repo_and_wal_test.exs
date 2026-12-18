@@ -53,25 +53,38 @@ defmodule Beam.M0RepoAndWalTest do
 
           Repo.immediate_transaction(fn ->
             Repo.query!("INSERT INTO m0_busy_check (id, val) VALUES (1, 10)", [])
-            send(parent, :lock_acquired)
-            Process.sleep(120)
-            :held
+            send(parent, {:lock_acquired, self()})
+
+            receive do
+              :release_lock -> :held
+            after
+              2_000 -> :timeout
+            end
           end)
         end)
 
-      assert_receive :lock_acquired, 2_000
+      assert_receive {:lock_acquired, holder_pid}, 2_000
 
-      started_ms = System.monotonic_time(:millisecond)
+      waiter =
+        Task.async(fn ->
+          Repo.put_dynamic_repo(repo_pid)
+          send(parent, :waiter_started)
 
-      {:ok, :updated} =
-        Repo.immediate_transaction(fn ->
-          Repo.query!("UPDATE m0_busy_check SET val = 20 WHERE id = 1", [])
-          :updated
+          Repo.immediate_transaction(fn ->
+            Repo.query!("UPDATE m0_busy_check SET val = 20 WHERE id = 1", [])
+            :updated
+          end)
         end)
 
-      elapsed_ms = System.monotonic_time(:millisecond) - started_ms
+      assert_receive :waiter_started, 2_000
+
+      # Confirm waiter is blocked on SQLite's busy_timeout handler while holder holds BEGIN IMMEDIATE
+      assert Task.yield(waiter, 60) == nil
+
+      send(holder_pid, :release_lock)
+
       assert {:ok, :held} = Task.await(holder, 5_000)
-      assert elapsed_ms >= 80
+      assert {:ok, :updated} = Task.await(waiter, 5_000)
       assert %{rows: [[20]]} = Repo.query!("SELECT val FROM m0_busy_check WHERE id = 1", [])
     end)
   end

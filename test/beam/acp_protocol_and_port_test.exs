@@ -1,8 +1,18 @@
 defmodule Beam.ACPProtocolAndPortTest do
-  use ExUnit.Case, async: true
+  use ExUnit.Case, async: false
 
   alias Beam.ACP.{BriefBuilder, Client, FakePeer, KiroPort, Preflight, Protocol, UsageReport}
-  alias Beam.ACP.Client.{ActiveConfig, Capabilities, ConfigTarget, Mismatch, PromptRequest, PromptResult, SessionSpec}
+
+  alias Beam.ACP.Client.{
+    ActiveConfig,
+    Capabilities,
+    ConfigTarget,
+    Mismatch,
+    PromptRequest,
+    PromptResult,
+    SessionSpec
+  }
+
   alias Beam.ACP.Supervisor, as: ACPSupervisor
   alias Beam.Redactor
 
@@ -133,8 +143,12 @@ defmodule Beam.ACPProtocolAndPortTest do
       assert caps.effort_config_id == "thought_level"
       assert caps.available_models == ["claude-haiku-5.5", "claude-opus-5.5"]
       assert caps.available_efforts == ["default", "low", "max"]
-      assert {:ok, "claude-haiku-5.5"} = Protocol.resolve_wire_model("haiku_5_5", caps.available_models)
-      assert {:ok, "claude-opus-5.5"} = Protocol.resolve_wire_model("opus_5_5", caps.available_models)
+
+      assert {:ok, "claude-haiku-5.5"} =
+               Protocol.resolve_wire_model("haiku_5_5", caps.available_models)
+
+      assert {:ok, "claude-opus-5.5"} =
+               Protocol.resolve_wire_model("opus_5_5", caps.available_models)
 
       usage =
         Protocol.extract_usage(%{
@@ -179,7 +193,11 @@ defmodule Beam.ACPProtocolAndPortTest do
       assert caps.available_models == ["haiku_5_5", "opus_5_5"]
 
       usage =
-        Protocol.extract_usage(%{"inputTokens" => 100, "outputTokens" => 50, "meteringDelayed" => true})
+        Protocol.extract_usage(%{
+          "inputTokens" => 100,
+          "outputTokens" => 50,
+          "meteringDelayed" => true
+        })
 
       assert %UsageReport{metering_status: :pending, input_tokens: 100, output_tokens: 50} = usage
     end
@@ -272,7 +290,9 @@ defmodule Beam.ACPProtocolAndPortTest do
       {:ok, sup} = ACPSupervisor.start_link(name: nil)
 
       child_spec =
-        ACPSupervisor.child_spec_for(FakePeer, %SessionSpec{role: :investigate}, restart: :permanent)
+        ACPSupervisor.child_spec_for(FakePeer, %SessionSpec{role: :investigate},
+          restart: :permanent
+        )
 
       assert child_spec.restart == :temporary
 
@@ -284,7 +304,8 @@ defmodule Beam.ACPProtocolAndPortTest do
       Process.exit(pid, :kill)
       assert_receive {:DOWN, ^ref, :process, ^pid, :killed}
 
-      Process.sleep(30)
+      # Synchronize with the DynamicSupervisor mailbox instead of sleeping
+      _ = :sys.get_state(sup)
       assert ACPSupervisor.count_sessions(sup) == 0
       Supervisor.stop(sup)
     end
@@ -303,18 +324,29 @@ defmodule Beam.ACPProtocolAndPortTest do
       }
 
       {:ok, pid, caps} =
-        FakePeer.start_session(%SessionSpec{role: :planner}, scenario: scenario, use_default_supervisor: false)
+        FakePeer.start_session(%SessionSpec{role: :planner},
+          scenario: scenario,
+          use_default_supervisor: false
+        )
 
       assert caps.protocol_version == :v3
-      assert {:error, :session_not_verified} = FakePeer.send_prompt(pid, %PromptRequest{prompt: "hi"})
 
-      assert {:error, {:config_mismatch, %Mismatch{reason: :effort_not_advertised, requested_effort: "max"}}} =
+      assert {:error, :session_not_verified} =
+               FakePeer.send_prompt(pid, %PromptRequest{prompt: "hi"})
+
+      assert {:error,
+              {:config_mismatch,
+               %Mismatch{reason: :effort_not_advertised, requested_effort: "max"}}} =
                FakePeer.configure_session(pid, %ConfigTarget{model: "haiku_max"})
 
-      assert {:error, {:config_mismatch, %Mismatch{reason: :effort_not_advertised, requested_effort: "low"}}} =
+      assert {:error,
+              {:config_mismatch,
+               %Mismatch{reason: :effort_not_advertised, requested_effort: "low"}}} =
                FakePeer.configure_session(pid, %ConfigTarget{model: "opus_5_5", effort: "low"})
 
-      assert {:error, :session_not_verified} = FakePeer.send_prompt(pid, %PromptRequest{prompt: "still blocked"})
+      assert {:error, :session_not_verified} =
+               FakePeer.send_prompt(pid, %PromptRequest{prompt: "still blocked"})
+
       assert FakePeer.prompt_dispatch_count(pid) == 0
       assert :ok = FakePeer.stop_session(pid)
     end
@@ -376,12 +408,120 @@ defmodule Beam.ACPProtocolAndPortTest do
             use_default_supervisor: false
           )
 
-        {:ok, _} = Client.configure_session(pid, %ConfigTarget{model: "haiku_5_5", effort: "default"})
-        {:ok, %PromptResult{text: "isolated_reply"}} = Client.send_prompt(pid, %PromptRequest{prompt: "q"})
+        {:ok, _} =
+          Client.configure_session(pid, %ConfigTarget{model: "haiku_5_5", effort: "default"})
+
+        {:ok, %PromptResult{text: "isolated_reply"}} =
+          Client.send_prompt(pid, %PromptRequest{prompt: "q"})
+
         :ok = Client.stop_session(pid)
       after
         FakePeer.clear_scenario(key)
       end
+    end
+
+    test "scopes provider_usage_id uniquely per session/turn and enforces canonical worktree containment on scripted file_edits" do
+      {:ok, p1, _} =
+        FakePeer.start_session(%SessionSpec{role: :investigate},
+          scenario: %{responses: [{:ok, "r1"}]},
+          use_default_supervisor: false
+        )
+
+      {:ok, p2, _} =
+        FakePeer.start_session(%SessionSpec{role: :investigate},
+          scenario: %{responses: [{:ok, "r2"}]},
+          use_default_supervisor: false
+        )
+
+      {:ok, _} =
+        FakePeer.configure_session(p1, %ConfigTarget{model: "haiku_5_5", effort: "default"})
+
+      {:ok, _} =
+        FakePeer.configure_session(p2, %ConfigTarget{model: "haiku_5_5", effort: "default"})
+
+      {:ok, res1} = FakePeer.send_prompt(p1, %PromptRequest{prompt: "q1"})
+      {:ok, res2} = FakePeer.send_prompt(p2, %PromptRequest{prompt: "q2"})
+
+      assert is_binary(res1.usage.provider_usage_id)
+      assert is_binary(res2.usage.provider_usage_id)
+      refute res1.usage.provider_usage_id == res2.usage.provider_usage_id
+
+      :ok = FakePeer.stop_session(p1)
+      :ok = FakePeer.stop_session(p2)
+
+      # Scripted file_edits inside FakePeer with canonical containment
+      wt_dir =
+        Path.join(
+          System.tmp_dir!(),
+          "fake_peer_edits_#{System.unique_integer([:positive, :monotonic])}"
+        )
+
+      outside_file =
+        Path.join(
+          System.tmp_dir!(),
+          "fake_peer_outside_#{System.unique_integer([:positive, :monotonic])}"
+        )
+
+      File.mkdir_p!(Path.join(wt_dir, "lib"))
+      File.ln_s!(outside_file, Path.join(wt_dir, "lib/evil_link"))
+
+      on_exit(fn ->
+        File.rm_rf(wt_dir)
+        File.rm(outside_file)
+      end)
+
+      {:ok, ep, _} =
+        FakePeer.start_session(
+          %SessionSpec{role: :edit, cwd: wt_dir, allow_workspace_write: true},
+          scenario: %{
+            responses: [
+              {:ok, %{"file_edits" => %{"lib/ok.ex" => "ok_content"}}},
+              {:ok, %{"file_edits" => %{"../escape.txt" => "pwned"}}},
+              {:ok, %{"file_edits" => %{outside_file => "pwned"}}},
+              {:ok, %{"file_edits" => %{".GIT/config" => "pwned"}}},
+              {:ok, %{"file_edits" => %{"lib/evil_link" => "pwned"}}}
+            ]
+          },
+          use_default_supervisor: false
+        )
+
+      {:ok, _} =
+        FakePeer.configure_session(ep, %ConfigTarget{model: "haiku_5_5", effort: "default"})
+
+      assert {:ok, _} =
+               FakePeer.send_prompt(ep, %PromptRequest{
+                 prompt: "edit ok",
+                 metadata: %{worktree_path: wt_dir}
+               })
+
+      assert File.read!(Path.join(wt_dir, "lib/ok.ex")) == "ok_content"
+
+      assert {:error, {:invalid_scripted_file_edit, "../escape.txt", :path_traversal_not_allowed}} =
+               FakePeer.send_prompt(ep, %PromptRequest{
+                 prompt: "escape",
+                 metadata: %{worktree_path: wt_dir}
+               })
+
+      assert {:error, {:invalid_scripted_file_edit, ^outside_file, :absolute_path_not_allowed}} =
+               FakePeer.send_prompt(ep, %PromptRequest{
+                 prompt: "abs",
+                 metadata: %{worktree_path: wt_dir}
+               })
+
+      assert {:error, {:invalid_scripted_file_edit, ".GIT/config", :git_control_path_not_allowed}} =
+               FakePeer.send_prompt(ep, %PromptRequest{
+                 prompt: "git",
+                 metadata: %{worktree_path: wt_dir}
+               })
+
+      assert {:error, {:invalid_scripted_file_edit, "lib/evil_link", :symlink_not_allowed}} =
+               FakePeer.send_prompt(ep, %PromptRequest{
+                 prompt: "sym",
+                 metadata: %{worktree_path: wt_dir}
+               })
+
+      refute File.exists?(outside_file)
+      :ok = FakePeer.stop_session(ep)
     end
   end
 
@@ -416,7 +556,8 @@ defmodule Beam.ACPProtocolAndPortTest do
       assert KiroPort.pgid_alive?(pgid)
 
       # Pre-verification prompt MUST be rejected
-      assert {:error, :session_not_verified} = KiroPort.send_prompt(pid, %PromptRequest{prompt: "too early"})
+      assert {:error, :session_not_verified} =
+               KiroPort.send_prompt(pid, %PromptRequest{prompt: "too early"})
 
       # Configure Haiku Max
       assert {:ok, %ActiveConfig{protocol_version: :v3, model: "haiku_5_5", effort: "max"}} =
@@ -433,7 +574,9 @@ defmodule Beam.ACPProtocolAndPortTest do
       assert result.structured["env_check"]["AZURE_DEVOPS_PAT"] == nil
       assert result.structured["env_check"]["OPERATOR_TOKEN"] == nil
       assert result.structured["env_check"]["GIT_ASKPASS"] == nil
-      assert %UsageReport{metering_status: :reported, reported_credits_micros: 25_000} = result.usage
+
+      assert %UsageReport{metering_status: :reported, reported_credits_micros: 25_000} =
+               result.usage
 
       # Stderr never polluted stdout and is redacted when read
       {:ok, stderr_info} = KiroPort.stderr_log(pid)
@@ -453,7 +596,10 @@ defmodule Beam.ACPProtocolAndPortTest do
                KiroPort.configure_session(v2_pid, %ConfigTarget{model: "haiku_max"})
 
       assert {:ok, %ActiveConfig{protocol_version: :v2, model: "haiku_5_5", effort: "default"}} =
-               KiroPort.configure_session(v2_pid, %ConfigTarget{model: "haiku_5_5", effort: "default"})
+               KiroPort.configure_session(v2_pid, %ConfigTarget{
+                 model: "haiku_5_5",
+                 effort: "default"
+               })
 
       assert {:ok, %PromptResult{usage: %UsageReport{reported_credits_micros: 10_000}}} =
                KiroPort.send_prompt(v2_pid, %PromptRequest{prompt: "v2 hello"})
@@ -462,7 +608,9 @@ defmodule Beam.ACPProtocolAndPortTest do
 
       # v3 missing max effort
       {:ok, v3_pid, %Capabilities{protocol_version: :v3, available_efforts: efforts}} =
-        KiroPort.start_session(stdio_spec(["--mode=v3", "--omit-effort=max"]), use_default_supervisor: false)
+        KiroPort.start_session(stdio_spec(["--mode=v3", "--omit-effort=max"]),
+          use_default_supervisor: false
+        )
 
       refute "max" in efforts
 
@@ -480,7 +628,9 @@ defmodule Beam.ACPProtocolAndPortTest do
         KiroPort.start_session(stdio_spec(["--corrupt-stdout"]), use_default_supervisor: false)
 
       {:ok, pgid} = KiroPort.pgid(pid)
-      {:ok, _} = KiroPort.configure_session(pid, %ConfigTarget{model: "haiku_5_5", effort: "default"})
+
+      {:ok, _} =
+        KiroPort.configure_session(pid, %ConfigTarget{model: "haiku_5_5", effort: "default"})
 
       assert {:error, {:protocol_error, {:corrupt_stdout, preview}}} =
                KiroPort.send_prompt(pid, %PromptRequest{prompt: "trigger corrupt"})
@@ -493,16 +643,19 @@ defmodule Beam.ACPProtocolAndPortTest do
 
     test "handles cooperative session/cancel cleanly within grace period" do
       {:ok, pid, _caps} =
-        KiroPort.start_session(stdio_spec(["--prompt-delay-ms=5000"]), use_default_supervisor: false)
+        KiroPort.start_session(stdio_spec(["--prompt-delay-ms=5000"]),
+          use_default_supervisor: false
+        )
 
-      {:ok, _} = KiroPort.configure_session(pid, %ConfigTarget{model: "haiku_5_5", effort: "default"})
+      {:ok, _} =
+        KiroPort.configure_session(pid, %ConfigTarget{model: "haiku_5_5", effort: "default"})
 
       prompt_task =
         Task.async(fn ->
           KiroPort.send_prompt(pid, %PromptRequest{turn_id: "cancel-coop-1", prompt: "slow"})
         end)
 
-      Process.sleep(100)
+      wait_until_state!(pid, :in_turn, 2_000)
       assert :ok = KiroPort.cancel_turn(pid, "cancel-coop-1")
       assert {:error, :cancelled} = Task.await(prompt_task, 5_000)
 
@@ -546,11 +699,19 @@ defmodule Beam.ACPProtocolAndPortTest do
 
         {:ok, pid, _caps} = KiroPort.start_session(spec, use_default_supervisor: false)
         {:ok, pgid} = KiroPort.pgid(pid)
-        {:ok, _} = KiroPort.configure_session(pid, %ConfigTarget{model: "haiku_5_5", effort: "default"})
+
+        {:ok, _} =
+          KiroPort.configure_session(pid, %ConfigTarget{model: "haiku_5_5", effort: "default"})
+
+        test_pid = self()
 
         prompt_task =
           Task.async(fn ->
-            KiroPort.send_prompt(pid, %PromptRequest{turn_id: "hang-1", prompt: "hang forever"})
+            KiroPort.send_prompt(pid, %PromptRequest{
+              turn_id: "hang-1",
+              prompt: "hang forever",
+              stream_callback: fn ev -> send(test_pid, {:hang_stream_started, ev}) end
+            })
           end)
 
         # Wait until nested /bin/sleep child PID is written and alive in the same process group
@@ -558,8 +719,8 @@ defmodule Beam.ACPProtocolAndPortTest do
         assert KiroPort.pid_alive?(child_pid)
         assert KiroPort.pgid_alive?(pgid)
 
-        # Give the prompt a moment to reach fake_acp_stdio.exs before cancelling
-        Process.sleep(80)
+        # Wait deterministically for the peer's initial session/update notification
+        assert_receive {:hang_stream_started, _}, 5_000
 
         # Cancel must escalate past session/cancel and SIGTERM to SIGKILL -PGID
         assert :ok = KiroPort.cancel_turn(pid, "hang-1", cancel_grace_ms: 150)
@@ -571,6 +732,351 @@ defmodule Beam.ACPProtocolAndPortTest do
       after
         _ = File.rm(child_pid_file)
       end
+    end
+
+    test "enforces v2 empty-model rejection, v3 fresh configOptions, wrong-effort drop to :probed, and default-effort reset" do
+      # 1. v2 empty model echo `{}` MUST fail closed (never fall back to op.wire_model)
+      {:ok, v2_pid, _} =
+        KiroPort.start_session(stdio_spec(["--mode=v2", "--v2-empty-model-echo"]),
+          use_default_supervisor: false
+        )
+
+      assert {:error, {:config_mismatch, %Mismatch{reason: :model_not_echoed}}} =
+               KiroPort.configure_session(v2_pid, %ConfigTarget{
+                 model: "haiku_5_5",
+                 effort: "default"
+               })
+
+      assert KiroPort.state_name(v2_pid) == :probed
+
+      assert {:error, :session_not_verified} =
+               KiroPort.send_prompt(v2_pid, %PromptRequest{prompt: "blocked"})
+
+      :ok = KiroPort.stop_session(v2_pid)
+
+      # 2. v3 omitted configOptions `{}` MUST fail closed
+      {:ok, omit_pid, _} =
+        KiroPort.start_session(stdio_spec(["--mode=v3", "--v3-omit-config-options"]),
+          use_default_supervisor: false
+        )
+
+      assert {:error, {:config_mismatch, %Mismatch{reason: :missing_config_options}}} =
+               KiroPort.configure_session(omit_pid, %ConfigTarget{
+                 model: "haiku_5_5",
+                 effort: "default"
+               })
+
+      assert KiroPort.state_name(omit_pid) == :probed
+      :ok = KiroPort.stop_session(omit_pid)
+
+      # 3. v3 --echo-wrong-effort drops :ready back to :probed and clears active_config
+      {:ok, wrong_pid, _} =
+        KiroPort.start_session(stdio_spec(["--mode=v3", "--echo-wrong-effort=low"]),
+          use_default_supervisor: false
+        )
+
+      assert {:ok, %ActiveConfig{effort: "default"}} =
+               KiroPort.configure_session(wrong_pid, %ConfigTarget{
+                 model: "haiku_5_5",
+                 effort: "default"
+               })
+
+      assert KiroPort.state_name(wrong_pid) == :ready
+
+      assert {:error, {:config_mismatch, %Mismatch{reason: :effort_not_echoed}}} =
+               KiroPort.configure_session(wrong_pid, %ConfigTarget{model: "haiku_max"})
+
+      assert KiroPort.state_name(wrong_pid) == :probed
+
+      assert {:error, :session_not_verified} =
+               KiroPort.send_prompt(wrong_pid, %PromptRequest{prompt: "blocked"})
+
+      :ok = KiroPort.stop_session(wrong_pid)
+
+      # 4. v3 starting at non-default active_effort ("max") MUST reset back to "default" when requesting default
+      {:ok, reset_pid, %Capabilities{active_effort: "max"}} =
+        KiroPort.start_session(stdio_spec(["--mode=v3", "--initial-effort=max"]),
+          use_default_supervisor: false
+        )
+
+      assert {:ok, %ActiveConfig{model: "haiku_5_5", effort: "default"}} =
+               KiroPort.configure_session(reset_pid, %ConfigTarget{
+                 model: "haiku_5_5",
+                 effort: "default"
+               })
+
+      assert {:ok, %PromptResult{structured: %{"effort" => "default"}}} =
+               KiroPort.send_prompt(reset_pid, %PromptRequest{prompt: "check reset"})
+
+      :ok = KiroPort.stop_session(reset_pid)
+
+      # 5. v3 starting at "max" with "default" omitted MUST refuse default target (cannot leave "max" active)
+      {:ok, stuck_pid, _} =
+        KiroPort.start_session(
+          stdio_spec(["--mode=v3", "--initial-effort=max", "--omit-effort=default"]),
+          use_default_supervisor: false
+        )
+
+      assert {:error, {:config_mismatch, %Mismatch{reason: :effort_not_echoed}}} =
+               KiroPort.configure_session(stuck_pid, %ConfigTarget{
+                 model: "haiku_5_5",
+                 effort: "default"
+               })
+
+      assert KiroPort.state_name(stuck_pid) == :probed
+      :ok = KiroPort.stop_session(stuck_pid)
+    end
+
+    test "handles oversized-line, stream OOM cap, throttle-429, idle/hard timeouts, abrupt exit, and client requests over KiroPort" do
+      # 1. --oversized-line triggers :frame_too_large and kills PGID
+      {:ok, big_pid, _} =
+        KiroPort.start_session(stdio_spec(["--oversized-line=2048"], max_line_bytes: 512),
+          use_default_supervisor: false
+        )
+
+      {:ok, big_pgid} = KiroPort.pgid(big_pid)
+
+      {:ok, _} =
+        KiroPort.configure_session(big_pid, %ConfigTarget{model: "haiku_5_5", effort: "default"})
+
+      assert {:error, {:frame_too_large, size, 512}} =
+               KiroPort.send_prompt(big_pid, %PromptRequest{prompt: "big"})
+
+      assert size > 512
+      refute KiroPort.pgid_alive?(big_pgid)
+
+      # 2. Stream byte accumulation cap prevents BEAM OOM and kills PGID
+      {:ok, flood_pid, _} =
+        KiroPort.start_session(stdio_spec(["--stream-flood-bytes=4096"]),
+          use_default_supervisor: false
+        )
+
+      {:ok, flood_pgid} = KiroPort.pgid(flood_pid)
+
+      {:ok, _} =
+        KiroPort.configure_session(flood_pid, %ConfigTarget{model: "haiku_5_5", effort: "default"})
+
+      assert {:error, {:stream_limit_exceeded, actual_bytes, 2_048}} =
+               KiroPort.send_prompt(flood_pid, %PromptRequest{prompt: "flood"},
+                 max_stream_bytes: 2_048
+               )
+
+      assert actual_bytes > 2_048
+      refute KiroPort.pgid_alive?(flood_pgid)
+
+      # 3. --throttle-429 invokes on_throttle callback and returns structured throttle error
+      test_pid = self()
+
+      {:ok, t429_pid, _} =
+        KiroPort.start_session(stdio_spec(["--throttle-429"]),
+          use_default_supervisor: false,
+          on_throttle: fn ev -> send(test_pid, {:kiro_throttle, ev}) end
+        )
+
+      {:ok, _} =
+        KiroPort.configure_session(t429_pid, %ConfigTarget{model: "haiku_5_5", effort: "default"})
+
+      assert {:error, {:throttled, 250, %{"code" => 429}}} =
+               KiroPort.send_prompt(t429_pid, %PromptRequest{prompt: "rate limited"})
+
+      assert_receive {:kiro_throttle, {:throttled, 250}}
+      :ok = KiroPort.stop_session(t429_pid)
+
+      # 4. Idle stream timeout and hard timeout over real Port
+      {:ok, idle_pid, _} =
+        KiroPort.start_session(stdio_spec(["--prompt-delay-ms=5000"]),
+          use_default_supervisor: false
+        )
+
+      {:ok, idle_pgid} = KiroPort.pgid(idle_pid)
+
+      {:ok, _} =
+        KiroPort.configure_session(idle_pid, %ConfigTarget{model: "haiku_5_5", effort: "default"})
+
+      assert {:error, :idle_stream_timeout} =
+               KiroPort.send_prompt(idle_pid, %PromptRequest{prompt: "slow", idle_timeout_ms: 80})
+
+      refute KiroPort.pgid_alive?(idle_pgid)
+
+      {:ok, hard_pid, _} =
+        KiroPort.start_session(stdio_spec(["--prompt-delay-ms=5000"]),
+          use_default_supervisor: false
+        )
+
+      {:ok, hard_pgid} = KiroPort.pgid(hard_pid)
+
+      {:ok, _} =
+        KiroPort.configure_session(hard_pid, %ConfigTarget{model: "haiku_5_5", effort: "default"})
+
+      assert {:error, :turn_hard_timeout} =
+               KiroPort.send_prompt(hard_pid, %PromptRequest{
+                 prompt: "slow",
+                 idle_timeout_ms: 5_000,
+                 hard_timeout_ms: 80
+               })
+
+      refute KiroPort.pgid_alive?(hard_pgid)
+
+      # 5. Abrupt OS exit returns {:port_exited, status, stderr}
+      {:ok, exit_pid, _} =
+        KiroPort.start_session(stdio_spec(["--exit-on-prompt=42"]), use_default_supervisor: false)
+
+      {:ok, _} =
+        KiroPort.configure_session(exit_pid, %ConfigTarget{model: "haiku_5_5", effort: "default"})
+
+      assert {:error, {:port_exited, 42, _stderr}} =
+               KiroPort.send_prompt(exit_pid, %PromptRequest{prompt: "die"})
+
+      # 6. Agent-to-client request is rejected with JSON-RPC -32601 without hanging turn
+      {:ok, req_pid, _} =
+        KiroPort.start_session(stdio_spec(["--send-client-request=fs/writeTextFile"]),
+          use_default_supervisor: false
+        )
+
+      {:ok, _} =
+        KiroPort.configure_session(req_pid, %ConfigTarget{model: "haiku_5_5", effort: "default"})
+
+      assert {:ok,
+              %PromptResult{
+                structured: %{"ok" => true, "client_request_error" => %{"code" => -32601}}
+              }} =
+               KiroPort.send_prompt(req_pid, %PromptRequest{prompt: "try client method"})
+
+      :ok = KiroPort.stop_session(req_pid)
+    end
+
+    test "kills OS process group on caller :DOWN, scrubs expanded sensitive env vars, walks ancestor .git for :public_research, and enforces pgroup_exec stderr cap + O_NOFOLLOW" do
+      # 1. Caller :DOWN triggers immediate KiroPort termination and OS PGID cleanup (zero orphans)
+      parent = self()
+
+      caller_pid =
+        spawn(fn ->
+          {:ok, kpid, _caps} =
+            KiroPort.start_session(stdio_spec(["--mode=v3"]), use_default_supervisor: true)
+
+          {:ok, pgid} = KiroPort.pgid(kpid)
+          send(parent, {:spawned_kiro, kpid, pgid})
+
+          receive do
+            :never -> :ok
+          end
+        end)
+
+      assert_receive {:spawned_kiro, kpid, pgid}, 10_000
+      kiro_ref = Process.monitor(kpid)
+      assert KiroPort.pgid_alive?(pgid)
+
+      Process.exit(caller_pid, :kill)
+      assert_receive {:DOWN, ^kiro_ref, :process, ^kpid, _reason}, 5_000
+      refute KiroPort.pgid_alive?(pgid)
+
+      # 2. Expanded sensitive env vars are stripped via sanitized_env and scrubbed_cmd_env
+      expanded_secrets = [
+        {"AWS_ACCESS_KEY_ID", "AKIA_TEST_STRIP"},
+        {"GOOGLE_APPLICATION_CREDENTIALS", "/tmp/gcp.json"},
+        {"KUBECONFIG", "/tmp/kubeconfig"},
+        {"HTTP_PROXY", "http://proxy.internal:8080"},
+        {"HTTPS_PROXY", "https://proxy.internal:8443"},
+        {"ALL_PROXY", "socks5://proxy.internal:1080"},
+        {"AUTHORIZATION", "Bearer secret_hdr_val"},
+        {"GIT_CONFIG_COUNT", "1"},
+        {"NETRC", "/tmp/.netrc"}
+      ]
+
+      saved_env = Enum.map(expanded_secrets, fn {k, _v} -> {k, System.get_env(k)} end)
+      Enum.each(expanded_secrets, fn {k, v} -> System.put_env(k, v) end)
+
+      try do
+        {:ok, env_pid, _} =
+          KiroPort.start_session(stdio_spec(["--mode=v3", "--dump-env"]),
+            use_default_supervisor: false
+          )
+
+        {:ok, _} =
+          KiroPort.configure_session(env_pid, %ConfigTarget{model: "haiku_5_5", effort: "default"})
+
+        {:ok, env_res} = KiroPort.send_prompt(env_pid, %PromptRequest{prompt: "env"})
+
+        for {k, _v} <- expanded_secrets do
+          assert env_res.structured["env_check"][k] == nil, "expected #{k} to be stripped"
+        end
+
+        :ok = KiroPort.stop_session(env_pid)
+      after
+        Enum.each(saved_env, fn
+          {k, nil} -> System.delete_env(k)
+          {k, old} -> System.put_env(k, old)
+        end)
+      end
+
+      # 3. :public_research rejects subdirectories inside a Git repo (ancestor .git walk)
+      repo_root =
+        Path.join(
+          System.tmp_dir!(),
+          "beam_pub_git_#{System.unique_integer([:positive, :monotonic])}"
+        )
+
+      nested_dir = Path.join([repo_root, "packages", "sub"])
+      File.mkdir_p!(Path.join(repo_root, ".git"))
+      File.mkdir_p!(nested_dir)
+      on_exit(fn -> File.rm_rf(repo_root) end)
+
+      assert {:error, :public_research_cwd_must_be_isolated} =
+               KiroPort.start_session(
+                 stdio_spec(["--mode=v3"], role: :public_research, cwd: nested_dir),
+                 use_default_supervisor: false
+               )
+
+      # 4. pgroup_exec enforces max_stderr_bytes on disk and rejects symlink stderr_log_file via O_NOFOLLOW
+      pgroup_tmp =
+        Path.join(
+          System.tmp_dir!(),
+          "beam_pgroup_test_#{System.unique_integer([:positive, :monotonic])}"
+        )
+
+      File.mkdir_p!(pgroup_tmp)
+      on_exit(fn -> File.rm_rf(pgroup_tmp) end)
+
+      {:ok, launcher} = KiroPort.resolve_pgroup_launcher(pgroup_tmp)
+      pgid_file = Path.join(pgroup_tmp, "t.pgid")
+      stderr_file = Path.join(pgroup_tmp, "t.stderr")
+
+      {out, 0} =
+        System.cmd(
+          launcher,
+          [
+            pgid_file,
+            stderr_file,
+            "64",
+            "--",
+            "/bin/sh",
+            "-c",
+            "printf '%200s' '' | tr ' ' X >&2; echo done"
+          ],
+          stderr_to_stdout: true
+        )
+
+      assert String.trim(out) == "done"
+      assert File.stat!(stderr_file).size <= 64
+
+      symlink_stderr = Path.join(pgroup_tmp, "sym.stderr")
+      File.ln_s!(Path.join(pgroup_tmp, "target.stderr"), symlink_stderr)
+
+      {_out2, sym_exit} =
+        System.cmd(
+          launcher,
+          [
+            Path.join(pgroup_tmp, "t2.pgid"),
+            symlink_stderr,
+            "64",
+            "--",
+            "/bin/echo",
+            "should_not_run"
+          ],
+          stderr_to_stdout: true
+        )
+
+      assert sym_exit == 126
     end
 
     test "ACP.Preflight reports :not_installed when absent and probes fake_acp_stdio.exs cleanly" do
@@ -632,8 +1138,30 @@ defmodule Beam.ACPProtocolAndPortTest do
     if System.monotonic_time(:millisecond) >= deadline do
       raise "timed out waiting for nested child PID file #{path}"
     else
-      Process.sleep(25)
-      do_wait_pid_file(path, deadline)
+      receive do
+      after
+        15 -> do_wait_pid_file(path, deadline)
+      end
+    end
+  end
+
+  defp wait_until_state!(pid, expected, timeout_ms) do
+    deadline = System.monotonic_time(:millisecond) + timeout_ms
+    do_wait_state!(pid, expected, deadline)
+  end
+
+  defp do_wait_state!(pid, expected, deadline) do
+    if KiroPort.state_name(pid) == expected do
+      :ok
+    else
+      if System.monotonic_time(:millisecond) >= deadline do
+        raise "timed out waiting for KiroPort state #{inspect(expected)}"
+      else
+        receive do
+        after
+          10 -> do_wait_state!(pid, expected, deadline)
+        end
+      end
     end
   end
 end

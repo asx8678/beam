@@ -1,152 +1,141 @@
-<div class="min-h-screen flex flex-col bg-slate-50 text-slate-900">
-  <a
-    href="#main-content"
-    class="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-50 focus:rounded-md focus:bg-slate-950 focus:px-3.5 focus:py-2 focus:text-sm focus:font-medium focus:text-white focus:shadow-lg focus:outline-2 focus:outline-offset-2 focus:outline-slate-950"
-  >
-    Skip to main content
-  </a>
-
-  <header
-    :if={assigns[:current_operator]}
-    class="sticky top-0 z-30 border-b border-slate-200/90 bg-white/95 backdrop-blur-xs"
-  >
-    <% current_run = current_nav_run(assigns) %>
-    <% current_run_id = active_run_id(current_run) %>
-    <% current_run_status = active_run_status(current_run) %>
-    <% review_run_id = active_run_id(review_nav_run(assigns)) %>
-    <% pending_count = assigns[:pending_approvals_count] || 0 %>
-
-    <div class="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-x-4 gap-y-1.5 px-4 py-2 sm:px-6 lg:flex-nowrap lg:py-2.5">
-      <a
-        href={~p"/"}
-        class="order-1 flex shrink-0 items-center gap-2 rounded-md text-sm font-semibold tracking-tight text-slate-950 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900"
-      >
-        <span class="inline-flex h-6 w-6 items-center justify-center rounded-md bg-slate-950 font-mono text-xs font-bold text-white shadow-xs">
-          B
-        </span>
-        <span>Beam</span>
-      </a>
-
-      <nav
-        aria-label="Primary navigation"
-        class="order-3 flex w-full items-center gap-1 overflow-x-auto pb-0.5 text-xs sm:text-sm lg:order-2 lg:w-auto lg:min-w-0 lg:flex-1 lg:pb-0"
-      >
-        <.link
-          navigate={~p"/setup"}
-          aria-current={assigns[:active_nav] == :setup && "page"}
-          class={nav_link_classes(assigns[:active_nav] == :setup)}
-        >
-          Setup
-        </.link>
-
+<div class={["beam-app", assigns[:current_operator] && "signed-in"]}>
+  <a href="#main-content" class="skip-link">Skip to main content</a>
+  <%= if assigns[:current_operator] do %>
+    <% groups = destinations(assigns) %>
+    <% active = assigns[:active_nav] %>
+    <% {group, title, icon} = breadcrumb(groups, active) %>
+    <div id="console-shell" phx-hook="ConsoleShell">
+      <aside id="side-nav" class="side-nav" aria-label="Workspace navigation">
+        <div class="wordmark">
+          <.link
+            navigate={
+              if @active_run_summary,
+                do: ~p"/runs/#{active_run_id(@active_run_summary)}",
+                else: ~p"/runs/new"
+            }
+            aria-label="Beam home"
+          ><.beam_mark /><span>Beam</span></.link>
+          <button
+            class="icon-button collapse-nav"
+            type="button"
+            data-collapse
+            aria-controls="side-nav"
+            aria-label="Collapse sidebar"
+          ><.icon name={:panel} /></button>
+          <button
+            class="icon-button menu-button"
+            type="button"
+            data-menu
+            aria-label="Close navigation"
+          ><.icon name={:panel} /></button>
+        </div>
         <.link
           navigate={~p"/runs/new"}
-          aria-current={assigns[:active_nav] == :new_run && "page"}
-          class={nav_link_classes(assigns[:active_nav] == :new_run)}
+          id="compose-link"
+          aria-current={active == :new_run && "page"}
+          title="New run"
+          aria-label="New run"
         >
-          New Run
+          <.icon name={:compose} /><span>New run</span>
         </.link>
-
-        <%= if current_run_id do %>
+        <nav aria-label="Primary navigation">
+          <section :for={{key, heading, links} <- groups} data-group={key}>
+            <h2>{heading}</h2>
+            <.link
+              :for={{id, label, path, glyph} <- links}
+              navigate={path}
+              aria-current={active == id && "page"}
+              aria-label={
+                if id == :permissions && @pending_approvals_count > 0,
+                  do: "Approvals, #{@pending_approvals_count} pending",
+                  else: label
+              }
+              title={if id == :permissions, do: "Test Permissions", else: label}
+            >
+              <.icon name={glyph} /><span>{label}</span>
+              <b
+                :if={id == :permissions}
+                id="nav-permissions-badge"
+                data-empty={@pending_approvals_count == 0}
+              >{@pending_approvals_count}</b>
+              <i
+                :if={id == :current_run && @active_run_summary}
+                class="signal"
+                data-state={active_run_status(@active_run_summary)}
+                title={active_run_status(@active_run_summary)}
+              ></i>
+            </.link>
+          </section>
+        </nav>
+        <div class="side-foot">
+          <div id="loopback-lock-indicator" title="127.0.0.1 · Local Lock">
+            <.icon name={:lock} /><span>Local workspace<small>{@current_operator.id}</small></span>
+          </div>
+          <form action={~p"/auth/session"} method="post">
+            <input type="hidden" name="_csrf_token" value={get_csrf_token()} />
+            <input type="hidden" name="_method" value="delete" />
+            <button class="icon-button" type="submit" title="Sign out" aria-label="Sign out"><.icon name={
+              :exit
+            } /></button>
+          </form>
+        </div>
+      </aside>
+      <div class="nav-scrim" aria-hidden="true" data-menu></div>
+      <header class="app-bar">
+        <button
+          type="button"
+          class="icon-button menu-button"
+          data-menu
+          aria-expanded="false"
+          aria-controls="side-nav"
+          aria-label="Menu"
+        ><.icon name={:menu} /></button>
+        <span class="crumb">{group}</span><.icon name={:next} class="crumb" />
+        <.icon name={icon} /><strong>{title}</strong>
+        <button
+          type="button"
+          class="search-trigger"
+          data-find
+          aria-label="Search navigation"
+          aria-keyshortcuts="Meta+k Control+k"
+        ><.icon name={:search} /><span>Jump to…</span><kbd data-shortcut>K</kbd></button>
+        <button
+          type="button"
+          class="icon-button theme-switch"
+          data-theme-toggle
+          aria-label="Switch color theme"
+          title="Switch color theme"
+        ><.icon name={:sun} class="sun" /><.icon name={:moon} class="moon" /></button>
+      </header>
+      <dialog id="jump-menu" aria-label="Jump to page" phx-mounted={JS.ignore_attributes("open")}>
+        <div class="jump-input">
+          <.icon name={:search} />
+          <input
+            type="search"
+            placeholder="Find a page…"
+            aria-label="Find a page"
+            autocomplete="off"
+          />
+          <form method="dialog"><button aria-label="Close search"><kbd>Esc</kbd></button></form>
+        </div>
+        <div class="jump-links">
+          <.link navigate={~p"/runs/new"} aria-current={active == :new_run && "page"}><.icon name={
+            :compose
+          } />New run</.link>
           <.link
-            navigate={~p"/runs/#{current_run_id}"}
-            aria-current={assigns[:active_nav] == :current_run && "page"}
-            class={nav_link_classes(assigns[:active_nav] == :current_run)}
-          >
-            <span>Current Run</span>
-            <span class={[
-              "rounded-full border px-1.5 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-wide",
-              nav_status_pill_class(current_run_status)
-            ]}>
-              {current_run_status}
-            </span>
-          </.link>
-        <% else %>
-          <span
-            class="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md px-2.5 py-1.5 text-slate-600"
-            title="No runs yet — start a run from New Run"
-          >
-            <span>Current Run</span>
-            <span class="rounded-full border border-slate-300 bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] font-medium uppercase text-slate-700">
-              idle
-            </span>
-          </span>
-        <% end %>
-
-        <.link
-          navigate={~p"/permissions"}
-          aria-current={assigns[:active_nav] == :permissions && "page"}
-          class={nav_link_classes(assigns[:active_nav] == :permissions)}
-        >
-          <span>Test Permissions</span>
-          <span
-            id="nav-permissions-badge"
-            class={[
-              "inline-flex min-w-5 items-center justify-center rounded-full px-1.5 py-0.5 font-mono text-[11px] font-semibold tabular-nums",
-              pending_count > 0 && "bg-amber-700 text-white",
-              pending_count == 0 && "bg-slate-200 text-slate-800"
-            ]}
-          >
-            {pending_count}
-          </span>
-        </.link>
-
-        <%= if review_run_id do %>
-          <.link
-            navigate={~p"/runs/#{review_run_id}/review"}
-            aria-current={assigns[:active_nav] == :review && "page"}
-            class={nav_link_classes(assigns[:active_nav] == :review)}
-          >
-            Review
-          </.link>
-        <% else %>
-          <.link
-            navigate={~p"/history"}
-            title="No runs yet — open Run History"
-            class={nav_link_classes(false)}
-          >
-            Review
-          </.link>
-        <% end %>
-
-        <.link
-          navigate={~p"/history"}
-          aria-current={assigns[:active_nav] == :history && "page"}
-          class={nav_link_classes(assigns[:active_nav] == :history)}
-        >
-          History
-        </.link>
-      </nav>
-
-      <div class="order-2 flex shrink-0 items-center gap-2 lg:order-3 lg:gap-2.5">
-        <span
-          id="loopback-lock-indicator"
-          class="inline-flex items-center gap-1.5 whitespace-nowrap rounded-full border border-emerald-300 bg-emerald-50 px-2.5 py-1 font-mono text-[11px] font-medium text-emerald-900 sm:text-xs"
-          title="Bound strictly to 127.0.0.1 loopback with operator token authentication"
-        >
-          <span class="h-1.5 w-1.5 rounded-full bg-emerald-600" aria-hidden="true"></span>
-          127.0.0.1 · Local Lock
-        </span>
-
-        <form action={~p"/auth/session"} method="post" class="inline">
-          <input type="hidden" name="_csrf_token" value={get_csrf_token()} />
-          <input type="hidden" name="_method" value="delete" />
-          <button
-            type="submit"
-            class="rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-800 transition-[background-color,color,transform] duration-150 ease-out hover:bg-slate-100 hover:text-slate-950 active:scale-[0.97] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900"
-          >
-            Sign out
-          </button>
-        </form>
-      </div>
+            :for={{id, label, path, glyph} <- Enum.flat_map(groups, &elem(&1, 2))}
+            aria-current={active == id && "page"}
+            navigate={path}
+          ><.icon name={glyph} />{label}</.link>
+          <p hidden role="status">No matching pages. Try a shorter search.</p>
+        </div>
+        <footer class="jump-help" aria-hidden="true">
+          <span><kbd>↑ ↓</kbd>Navigate</span><span><kbd>Enter</kbd>Open page</span>
+        </footer>
+      </dialog>
     </div>
-  </header>
-
-  <main
-    id="main-content"
-    tabindex="-1"
-    class="mx-auto w-full max-w-7xl flex-1 px-4 py-6 sm:px-6 focus:outline-none"
-  >
+  <% end %>
+  <main id="main-content" tabindex="-1">
     <.flash_group flash={@flash} />
     <%= if assigns[:inner_block] not in [nil, []] do %>
       {render_slot(@inner_block)}

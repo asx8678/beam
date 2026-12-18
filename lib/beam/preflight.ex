@@ -40,11 +40,15 @@ defmodule Beam.Preflight do
   5. Summary of permitted read-only connectors (allowlists only, zero credentials).
   """
 
+  alias Beam.ACP.Client, as: ACPClient
+  alias Beam.ACP.Preflight, as: ACPPreflight
   alias Beam.Preflight.Report
   alias Beam.Redactor
+  alias Beam.Sandbox.Runner, as: SandboxRunner
 
   @topic "system:preflight"
   @macos_clt_git "/Library/Developer/CommandLineTools/usr/bin/git"
+  @sensitive_env_regex ~r/(TOKEN|SECRET|PASSWORD|PASSWD|(^|_)PAT$|AZURE|ADO_|GITHUB_|GITLAB_|BITBUCKET_|GIT_ASKPASS|SSH_ASKPASS|GIT_CREDENTIAL|GIT_SSH|SSH_AUTH_SOCK|SSH_AGENT_PID|OPERATOR_|BEAM_|DATABASE_URL|API_KEY|PRIVATE_KEY|COOKIE|^AWS_|^GOOGLE_APPLICATION_CREDENTIALS$|^KUBECONFIG$|^(?:HTTP|HTTPS|ALL)_PROXY$|AUTHORIZATION|^GIT_CONFIG_|NETRC)/i
 
   @doc """
   PubSub topic receiving `{:preflight_updated, %Beam.Preflight.Report{}}`.
@@ -60,7 +64,7 @@ defmodule Beam.Preflight do
   def run(opts \\ []) do
     checked_at = DateTime.utc_now()
     git = check_git()
-    kiro = check_kiro()
+    kiro = check_kiro(opts)
     sandbox = check_sandbox()
     preapproved_checks = summarize_preapproved_checks(opts)
     permitted_connectors = summarize_permitted_connectors(opts)
@@ -73,6 +77,7 @@ defmodule Beam.Preflight do
         git_version: git.version,
         kiro_status: kiro.status,
         kiro_adapter: inspect(kiro.adapter),
+        kiro_protocol_version: kiro[:protocol_version],
         sandbox_status: sandbox.status,
         sandbox_profile: sandbox.profile,
         sandbox_runner: inspect(sandbox.runner)
@@ -171,8 +176,8 @@ defmodule Beam.Preflight do
   end
 
   @doc false
-  def check_kiro do
-    adapter = Application.get_env(:beam, :acp_client, Beam.ACP.KiroPort)
+  def check_kiro(opts \\ []) do
+    adapter = ACPClient.adapter(opts)
 
     cond do
       adapter == Beam.ACP.FakePeer ->
@@ -181,34 +186,45 @@ defmodule Beam.Preflight do
           adapter: adapter,
           executable: nil,
           version: "simulated",
+          protocol_version: :v3,
           auth_status: :simulated,
           models: ["haiku_5_5", "haiku_max", "opus_5_5"],
+          efforts: ["default", "low", "medium", "high", "max"],
+          effort_config_id: "reasoning_effort",
           message: "Deterministic FakePeer active (no live Kiro CLI required)"
         }
 
       true ->
-        case find_kiro_executable() do
+        probe_opts = Keyword.get(opts, :acp_probe_opts, [])
+
+        case find_kiro_executable(probe_opts) do
           nil ->
             %{
               status: :not_installed,
               adapter: adapter,
               executable: nil,
               version: nil,
+              protocol_version: nil,
               auth_status: :unavailable,
               models: [],
+              efforts: [],
+              effort_config_id: nil,
               message: "kiro-cli not found on PATH"
             }
 
           exe ->
-            probe_kiro_binary(exe, adapter)
+            if should_probe_acp?(opts) do
+              probe_kiro_via_acp(exe, adapter, probe_opts)
+            else
+              probe_kiro_binary(exe, adapter)
+            end
         end
     end
   end
 
   @doc false
   def check_sandbox do
-    runner =
-      Application.get_env(:beam, :sandbox_runner, Beam.Sandbox.Runners.BlockedLocal)
+    runner = SandboxRunner.adapter()
 
     ex_sandbox_vsn =
       case Application.spec(:ex_sandbox, :vsn) do
@@ -321,14 +337,72 @@ defmodule Beam.Preflight do
     end)
   end
 
-  defp find_kiro_executable do
-    Application.get_env(:beam, :kiro_executable) ||
-      System.find_executable("kiro-cli") ||
-      System.find_executable("kiro")
+  defp should_probe_acp?(opts) do
+    case Keyword.fetch(opts, :probe_acp) do
+      {:ok, val} ->
+        val == true
+
+      :error ->
+        Keyword.get(opts, :broadcast, false) == true or
+          Application.get_env(:beam, :preflight_probe_acp_default, true) == true
+    end
+  end
+
+  defp find_kiro_executable(probe_opts) do
+    explicit = Keyword.get(probe_opts, :executable)
+
+    cond do
+      is_binary(explicit) and explicit != "" ->
+        if File.exists?(explicit), do: explicit, else: System.find_executable(explicit)
+
+      Keyword.has_key?(probe_opts, :executable) ->
+        nil
+
+      true ->
+        Application.get_env(:beam, :kiro_executable) ||
+          System.find_executable("kiro-cli") ||
+          System.find_executable("kiro")
+    end
+  end
+
+  defp probe_kiro_via_acp(exe, adapter, probe_opts) do
+    acp_report =
+      probe_opts
+      |> Keyword.put_new(:executable, exe)
+      |> Keyword.put_new(:probe_session, true)
+      |> ACPPreflight.probe()
+
+    %{
+      status: acp_report.status,
+      adapter: adapter,
+      executable: acp_report.executable || exe,
+      version: acp_report.version,
+      protocol_version: acp_report.protocol_version,
+      auth_status: acp_report.auth_status,
+      models: acp_report.models || [],
+      efforts: acp_report.efforts || [],
+      effort_config_id: acp_report.effort_config_id,
+      capabilities: acp_report.capabilities,
+      message: acp_report.message
+    }
+  rescue
+    error ->
+      %{
+        status: :error,
+        adapter: adapter,
+        executable: exe,
+        version: nil,
+        protocol_version: nil,
+        auth_status: :error,
+        models: [],
+        efforts: [],
+        effort_config_id: nil,
+        message: "kiro ACP probe failed: #{Exception.message(error) |> Redactor.redact()}"
+      }
   end
 
   defp probe_kiro_binary(exe, adapter) do
-    case System.cmd(exe, ["--version"], env: [{"NO_COLOR", "1"}], stderr_to_stdout: true) do
+    case System.cmd(exe, ["--version"], env: kiro_env(), stderr_to_stdout: true) do
       {output, 0} ->
         version = output |> String.trim() |> Redactor.redact()
 
@@ -337,8 +411,11 @@ defmodule Beam.Preflight do
           adapter: adapter,
           executable: exe,
           version: version,
+          protocol_version: nil,
           auth_status: :unknown_until_session_probe,
           models: [],
+          efforts: [],
+          effort_config_id: nil,
           message: "#{version} detected (capabilities verified at ACP session init)"
         }
 
@@ -348,10 +425,12 @@ defmodule Beam.Preflight do
           adapter: adapter,
           executable: exe,
           version: nil,
+          protocol_version: nil,
           auth_status: :error,
           models: [],
-          message:
-            "kiro-cli exited with #{code}: #{output |> String.trim() |> Redactor.redact()}"
+          efforts: [],
+          effort_config_id: nil,
+          message: "kiro-cli exited with #{code}: #{output |> String.trim() |> Redactor.redact()}"
         }
     end
   rescue
@@ -361,8 +440,11 @@ defmodule Beam.Preflight do
         adapter: adapter,
         executable: exe,
         version: nil,
+        protocol_version: nil,
         auth_status: :error,
         models: [],
+        efforts: [],
+        effort_config_id: nil,
         message: "kiro-cli probe failed: #{Exception.message(error) |> Redactor.redact()}"
       }
   end
@@ -389,7 +471,29 @@ defmodule Beam.Preflight do
   end
 
   defp git_env do
-    [{"GIT_TERMINAL_PROMPT", "0"}, {"LC_ALL", "C"}]
+    scrubbed_env([
+      {"GIT_TERMINAL_PROMPT", "0"},
+      {"GIT_CONFIG_NOSYSTEM", "1"},
+      {"GIT_CONFIG_GLOBAL", "/dev/null"},
+      {"LC_ALL", "C"}
+    ])
+  end
+
+  defp kiro_env do
+    scrubbed_env([
+      {"NO_COLOR", "1"},
+      {"GIT_TERMINAL_PROMPT", "0"}
+    ])
+  end
+
+  defp scrubbed_env(extra) do
+    unsets =
+      System.get_env()
+      |> Map.keys()
+      |> Enum.filter(&Regex.match?(@sensitive_env_regex, &1))
+      |> Enum.map(&{&1, nil})
+
+    unsets ++ extra
   end
 
   defp host_os_label do

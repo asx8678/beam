@@ -1,0 +1,283 @@
+<%!-- Unresolved Risks & Mandatory Publication Gates --%>
+<div class="review-decisions">
+  <%!-- Unresolved Risks --%>
+  <section id="unresolved-risks-section">
+    <.card>
+      <:header>
+        <div class="flex items-center justify-between gap-2">
+          <h2 class="text-sm font-semibold text-slate-950">
+            Findings and unresolved risks
+          </h2>
+          <.status_badge tone={
+            if(@open_unknowns == [] and @unverified_checks == [], do: :ok, else: :warn)
+          }>
+            {length(@open_unknowns)} unknown · {length(@unverified_checks)} unverified
+          </.status_badge>
+        </div>
+      </:header>
+
+      <div class="space-y-4 text-xs">
+        <div>
+          <h3 class="font-semibold uppercase tracking-wide text-slate-600">
+            Citations by severity
+          </h3>
+          <%= if @risk_citations == [] do %>
+            <p class="mt-1 text-slate-600">
+              No investigation findings or reviewer citations recorded.
+            </p>
+          <% else %>
+            <ul class="mt-2 space-y-2">
+              <%= for item <- @risk_citations do %>
+                <li class="rounded-md border border-slate-200 bg-slate-50 p-2.5">
+                  <div class="flex flex-wrap items-center justify-between gap-2">
+                    <span class="break-all font-mono font-semibold text-slate-900">
+                      {item.evidence.source_ref}
+                    </span>
+                    <.status_badge tone={severity_tone(item.severity)}>
+                      {item.severity} · {item.evidence.certainty}
+                    </.status_badge>
+                  </div>
+                  <p class="mt-1 break-words text-slate-800">
+                    {item.evidence.summary_redacted}
+                  </p>
+                  <p
+                    :if={non_blank(item.evidence.uncertainty_notes)}
+                    class="mt-1 break-words text-amber-900"
+                  >
+                    Uncertainty: {item.evidence.uncertainty_notes}
+                  </p>
+                </li>
+              <% end %>
+            </ul>
+          <% end %>
+        </div>
+
+        <div>
+          <h3 class="font-semibold uppercase tracking-wide text-slate-600">
+            Open Unknown Items (<code class="font-mono text-[11px] normal-case">accepted_unknown</code>)
+          </h3>
+          <%= if @open_unknowns == [] do %>
+            <p class="mt-1 text-slate-600">None.</p>
+          <% else %>
+            <ul class="mt-2 space-y-1.5">
+              <%= for item <- @open_unknowns do %>
+                <li class="rounded-md border border-amber-200 bg-amber-50/70 p-2 text-amber-950">
+                  <span class="font-mono font-semibold">{item.title}</span>: {item.detail}
+                </li>
+              <% end %>
+            </ul>
+          <% end %>
+        </div>
+
+        <div>
+          <h3 class="font-semibold uppercase tracking-wide text-slate-600">
+            Denied / Blocked / Unverified Checks
+          </h3>
+          <%= if @unverified_checks == [] do %>
+            <p class="mt-1 text-slate-600">None.</p>
+          <% else %>
+            <ul class="mt-2 space-y-1.5">
+              <%= for item <- @unverified_checks do %>
+                <li class="rounded-md border border-rose-200 bg-rose-50/70 p-2 text-rose-950">
+                  <span class="font-mono font-semibold">{item.label}</span>
+                  <span class="ml-1 font-mono text-[11px]">({item.status})</span>
+                  <p class="mt-0.5 text-rose-900">{item.detail}</p>
+                </li>
+              <% end %>
+            </ul>
+          <% end %>
+        </div>
+      </div>
+    </.card>
+  </section>
+
+  <%!-- Mandatory Publication Gates & Critical Review Controls --%>
+  <section id="publish-gates-section">
+    <.card>
+      <:header>
+        <div class="flex items-center justify-between gap-2">
+          <h2 class="text-sm font-semibold text-slate-950">Publication requirements</h2>
+          <.status_badge tone={if(@gates.can_publish_draft_pr?, do: :ok, else: :warn)}>
+            {if @gates.can_publish_draft_pr?, do: "All Draft PR Gates Passed", else: "Gated"}
+          </.status_badge>
+        </div>
+      </:header>
+
+      <p :if={@gates.publisher == Beam.UnconfiguredProvider}>
+        Remote publishing is unavailable. Configure a Git provider or use local delivery.
+      </p>
+      <p :if={@gates.publisher == Beam.Git.FakeProvider}>
+        Simulation only — no remote branch or PR will be created.
+      </p>
+      <ul class="divide-y divide-slate-200 text-xs">
+        <li class="flex items-center justify-between gap-3 py-2.5">
+          <div>
+            <div class="font-medium text-slate-900">1. Writable Run Mode</div>
+            <div class="text-slate-600">PR reviews stay strictly read-only.</div>
+          </div>
+          <.status_badge tone={if(@gates.writable?, do: :ok, else: :danger)}>
+            {if @gates.writable?, do: "Writable", else: "Read-only"}
+          </.status_badge>
+        </li>
+
+        <li class="flex items-center justify-between gap-3 py-2.5">
+          <div>
+            <div class="font-medium text-slate-900">
+              2. Required Checks Valid for Exact Candidate
+            </div>
+            <div class="text-slate-600">
+              <%= if @gates.checks_valid? do %>
+                {length(@gates.valid_evidence_ids)} valid check(s) bound to {short_sha(
+                  @gates.candidate_commit_sha
+                )}.
+              <% else %>
+                Valid candidate verification required before delivery or publish.
+              <% end %>
+            </div>
+          </div>
+          <.status_badge tone={if(@gates.checks_valid?, do: :ok, else: :danger)}>
+            {if @gates.checks_valid?, do: "Valid", else: "Invalidated"}
+          </.status_badge>
+        </li>
+
+        <li class="space-y-2.5 py-2.5">
+          <% review_target_sha =
+            @run.candidate_commit_sha ||
+              if(@run.read_only_mode, do: @run.head_commit_sha, else: nil) %>
+          <div class="flex items-center justify-between gap-3">
+            <div>
+              <div class="font-medium text-slate-900">3. Critical Final Review Gate</div>
+              <div class="text-slate-600">
+                <%= cond do %>
+                  <% not @gates.critical_review_required? -> %>
+                    Not required for {@run.risk_category} risk tier.
+                  <% is_binary(review_target_sha) and @run.opus_final_review_candidate_sha == review_target_sha -> %>
+                    Opus final review verified for exact commit {short_sha(review_target_sha)}.
+                  <% is_binary(review_target_sha) and @run.human_critical_review_candidate_sha == review_target_sha -> %>
+                    Human Critical review recorded for exact commit {short_sha(review_target_sha)}.
+                  <% true -> %>
+                    Required for exact candidate commit.
+                    <%= if @budget_summary do %>
+                      Opus turns: {@budget_summary.opus_turns_spent} spent / {@budget_summary.opus_turn_allowance} allowance ({@budget_summary.opus_turns_remaining} remaining).
+                    <% end %>
+                <% end %>
+              </div>
+            </div>
+            <.status_badge tone={if(@gates.critical_review_satisfied?, do: :ok, else: :danger)}>
+              {if @gates.critical_review_satisfied?, do: "Satisfied", else: "Required"}
+            </.status_badge>
+          </div>
+
+          <%!-- Server-Authorized Critical Review Actions --%>
+          <div
+            :if={@gates.critical_review_required? and not @gates.critical_review_satisfied?}
+            id="critical-review-controls"
+            class="space-y-2.5 rounded-lg border border-amber-300 bg-amber-50/70 p-3"
+          >
+            <p class="text-xs text-amber-950">
+              <%= if @budget_summary && @budget_summary.opus_turns_remaining == 0 do %>
+                Opus review expired or unavailable with <strong>0 Opus turns remaining</strong>. Record an explicit human Critical review for this candidate or increase Opus budget (+1 turn).
+              <% else %>
+                Critical review is pending for exact candidate commit. You may record an explicit human Critical review or grant +1 Opus turn.
+              <% end %>
+            </p>
+
+            <form
+              id="human-critical-review-form"
+              phx-change="update_human_review_note"
+              phx-submit="record_human_critical_review"
+              class="space-y-2"
+            >
+              <input
+                type="hidden"
+                name="candidate_commit_sha"
+                value={@run.candidate_commit_sha || @run.head_commit_sha || ""}
+              />
+              <input type="hidden" name="request_id" value={@human_review_request_id} />
+
+              <div>
+                <label
+                  for="human-review-note"
+                  class="block text-xs font-medium text-slate-700"
+                >
+                  Human Critical review note (optional)
+                </label>
+                <input
+                  id="human-review-note"
+                  type="text"
+                  name="note"
+                  value={@human_review_note}
+                  phx-debounce="200"
+                  placeholder="Verified diff, checks, and risk citations"
+                  class="beam-field mt-1 text-xs"
+                />
+              </div>
+
+              <div class="flex flex-wrap items-center gap-2">
+                <.button
+                  id="record-human-review-btn"
+                  type="submit"
+                  phx-disable-with="Recording..."
+                  class="px-3 py-1.5 text-xs"
+                >
+                  Record human review
+                </.button>
+
+                <.button
+                  id="increase-opus-budget-btn"
+                  type="button"
+                  variant={:secondary}
+                  phx-click="increase_opus_budget"
+                  phx-disable-with="Updating..."
+                  phx-value-delta="1"
+                  phx-value-request_id={@budget_increase_request_id}
+                  class="px-3 py-1.5 text-xs"
+                >
+                  Increase Opus budget (+1 turn)
+                </.button>
+              </div>
+            </form>
+          </div>
+        </li>
+
+        <li class="space-y-2 py-2.5">
+          <div class="flex items-center justify-between gap-3">
+            <div>
+              <div class="font-medium text-slate-900">
+                4. Pre-Push Production Safety (<code class="font-mono text-[11px]">Git.Safety</code>)
+              </div>
+              <div class="text-slate-600">
+                pr_automation_reaches_prod =
+                <code class="font-mono font-semibold text-slate-900">
+                  {@gates.safety_decision.pr_automation_reaches_prod}
+                </code>
+              </div>
+            </div>
+            <.status_badge tone={if(@gates.safety_allowed?, do: :ok, else: :warn)}>
+              {if @gates.safety_allowed?,
+                do: "Remote Draft PR Allowed",
+                else: "Local Branch Only"}
+            </.status_badge>
+          </div>
+
+          <div
+            :if={not @gates.safety_allowed?}
+            id="safety-local-fallback-banner"
+            class="rounded-md border border-amber-300 bg-amber-50 p-2.5 text-xs text-amber-950"
+          >
+            <div class="font-semibold">
+              Remote push blocked ({@gates.safety_decision.blocker_code}) — Local branch fallback active
+            </div>
+            <p class="mt-0.5">{@gates.safety_decision.message}</p>
+            <p :if={@gates.safety_decision.remediation} class="mt-1 text-amber-900">
+              {@gates.safety_decision.remediation}
+            </p>
+            <p :if={@local_branch_preview != ""} class="mt-1 break-all font-mono text-[11px]">
+              Safe local branch: {@local_branch_preview}
+            </p>
+          </div>
+        </li>
+      </ul>
+    </.card>
+  </section>
+</div>

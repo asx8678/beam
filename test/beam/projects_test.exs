@@ -1,9 +1,9 @@
 defmodule Beam.ProjectsTest do
   use Beam.DataCase, async: false
 
-  alias Beam.{Auth, Projects, Repo}
+  alias Beam.{Auth, Events, Projects, Repo}
   alias Beam.Auth.{LocalSession, Operator, UnauthorizedError}
-  alias Beam.Schemas.{PendingDecision, Project, Run, Validations}
+  alias Beam.Schemas.{PendingDecision, Project, Run, RunEvent, Validations}
 
   setup do
     original_state_dir = Application.get_env(:beam, :state_dir)
@@ -35,7 +35,10 @@ defmodule Beam.ProjectsTest do
         default_branch: "main",
         allowed_companion_repos_json: [
           "https://github.com/acme/shared-pricing.git",
-          %{"name" => "infra-dns", "repo_url" => "https://dev.azure.com/Demo/Platform/_git/infra-dns"}
+          %{
+            "name" => "infra-dns",
+            "repo_url" => "https://dev.azure.com/Demo/Platform/_git/infra-dns"
+          }
         ],
         named_checks_json: [
           %{
@@ -71,7 +74,9 @@ defmodule Beam.ProjectsTest do
   end
 
   describe "server-authorized CRUD and policy validation" do
-    test "creates, lists, fetches, updates, and deletes projects with valid operator", %{operator: op} do
+    test "creates, lists, fetches, updates, and deletes projects with valid operator", %{
+      operator: op
+    } do
       assert {:ok, %Project{} = proj} = Projects.create_project(valid_project_attrs(), op)
       assert proj.policy_version == 1
       assert proj.effort_fallback_policy == "block_and_ask"
@@ -103,9 +108,10 @@ defmodule Beam.ProjectsTest do
       assert Projects.get_project(updated.id) == nil
     end
 
-    test "policy edit bumps policy_version and proactively invalidates stale pending decisions", %{
-      operator: op
-    } do
+    test "policy edit bumps policy_version and proactively invalidates stale pending decisions",
+         %{
+           operator: op
+         } do
       {:ok, proj} = Projects.create_project(valid_project_attrs(), op)
       now = Validations.utc_now_usec()
       sha = String.duplicate("a", 40)
@@ -149,6 +155,9 @@ defmodule Beam.ProjectsTest do
         })
         |> Repo.insert!()
 
+      :ok = Phoenix.PubSub.subscribe(Beam.PubSub, Events.approvals_topic())
+      :ok = Phoenix.PubSub.subscribe(Beam.PubSub, Events.run_topic(run.id))
+
       assert {:ok, bumped} =
                Projects.update_project(
                  proj,
@@ -168,8 +177,64 @@ defmodule Beam.ProjectsTest do
       assert bumped.policy_version == 2
       assert Repo.get!(PendingDecision, pending.id).status == "invalidated"
 
+      # Must emit decision_invalidated audit event AND broadcast :approvals_updated post-commit
+      assert Repo.exists?(
+               from e in RunEvent,
+                 where:
+                   e.run_id == ^run.id and e.event_type == "decision_invalidated" and
+                     e.entity_id == ^pending.id
+             )
+
+      assert_receive {:approvals_updated,
+                      %{run_id: r_id, event_type: "decision_invalidated", entity_id: d_id}},
+                     1_000
+
+      assert r_id == run.id
+      assert d_id == pending.id
+
       # Delete is blocked when runs exist
       assert {:error, :project_has_runs} = Projects.delete_project(bumped, op)
+    end
+
+    @tag :wal_db
+    test "concurrent policy updates compute policy_version inside BEGIN IMMEDIATE without lost updates",
+         %{
+           operator: op
+         } do
+      with_wal_db(fn repo_pid ->
+        {:ok, proj} = Projects.create_project(valid_project_attrs(), op)
+        assert proj.policy_version == 1
+
+        tasks =
+          for idx <- 1..4 do
+            Task.async(fn ->
+              Repo.put_dynamic_repo(repo_pid)
+
+              Projects.update_project(
+                proj,
+                %{
+                  named_checks_json: [
+                    %{
+                      "name" => "check_#{idx}",
+                      "command" => ["mix", "test"],
+                      "runner_profile" => "ex_sandbox_bwrap_offline",
+                      "preapproved_offline" => true
+                    }
+                  ]
+                },
+                op,
+                broadcast: false
+              )
+            end)
+          end
+
+        results = Task.await_many(tasks, 10_000)
+        assert Enum.all?(results, &match?({:ok, %Project{}}, &1))
+
+        versions = results |> Enum.map(fn {:ok, p} -> p.policy_version end) |> Enum.sort()
+        assert versions == [2, 3, 4, 5]
+        assert Projects.get_project!(proj.id).policy_version == 5
+      end)
     end
 
     test "rejects unauthorized, nil, or revoked operators on every mutation", %{
@@ -259,7 +324,10 @@ defmodule Beam.ProjectsTest do
                  op
                )
 
-      assert Enum.any?(errors_on(cs)[:permitted_connectors_json], &(&1 =~ "credentials or secrets"))
+      assert Enum.any?(
+               errors_on(cs)[:permitted_connectors_json],
+               &(&1 =~ "credentials or secrets")
+             )
     end
   end
 

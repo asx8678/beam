@@ -22,18 +22,33 @@ defmodule Beam.EngineSupervisor do
 
   @impl true
   def init(opts) do
-    enable_tick =
-      Keyword.get_lazy(opts, :enable_scheduler_tick, fn ->
-        case Application.fetch_env(:beam, :enable_scheduler_tick) do
-          {:ok, val} -> val == true
-          :error -> not repo_uses_sandbox?()
-        end
-      end)
+    wait_for_recovery_boot? = Keyword.get(opts, :wait_for_recovery_boot, false)
 
-    scheduler_opts = [
-      dispatch_fn: &Beam.Runs.RunServer.dispatch_claimed_attempt/1,
-      enable_tick: enable_tick
-    ]
+    enable_tick =
+      if wait_for_recovery_boot? do
+        false
+      else
+        case Keyword.fetch(opts, :enable_tick) do
+          {:ok, val} ->
+            val == true
+
+          :error ->
+            Keyword.get_lazy(opts, :enable_scheduler_tick, fn ->
+              case Application.fetch_env(:beam, :enable_scheduler_tick) do
+                {:ok, val} -> val == true
+                :error -> false
+              end
+            end)
+        end
+      end
+
+    scheduler_opts =
+      [
+        dispatch_fn: &Beam.Runs.RunServer.dispatch_claimed_attempt/1,
+        enable_tick: enable_tick
+      ]
+      |> maybe_put_opt(:tick_interval_ms, Keyword.get(opts, :tick_interval_ms))
+      |> maybe_put_opt(:repo, Keyword.get(opts, :repo))
 
     children = [
       Beam.Git.Integrator,
@@ -47,7 +62,6 @@ defmodule Beam.EngineSupervisor do
     Supervisor.init(children, strategy: :one_for_one)
   end
 
-  defp repo_uses_sandbox? do
-    Application.get_env(:beam, Beam.Repo, [])[:pool] == Ecto.Adapters.SQL.Sandbox
-  end
+  defp maybe_put_opt(opts, _key, nil), do: opts
+  defp maybe_put_opt(opts, key, val), do: Keyword.put(opts, key, val)
 end

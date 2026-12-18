@@ -1,136 +1,201 @@
 @import "tailwindcss";
+@import "./console.css";
+@import "./flows.css";
+@import "./monitor.css";
+@import "./records.css";
 @source "../../lib/beam_web";
 
 :root {
-  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
-  --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
-  --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
+  color-scheme: dark;
+  --bg: #101216;
+  --rail: #15181d;
+  --panel: #191c22;
+  --field: #14171c;
+  --raised: #242933;
+  --hover: #2b313c;
+  --hair: #2a2e36;
+  --line: #343943;
+  --edge: #41444d;
+  --ink: #f0f1f4;
+  --secondary: #ccd0d8;
+  --muted: #a4a8b3;
+  --quiet: #9297a3;
+  --brand: #8cb3ff;
+  --brand-fill: #3067d7;
+  --brand-hover: #285bc6;
+  --positive: #64d6ac;
+  --warning: #f0be73;
+  --error: #ff9299;
+  --tint: color-mix(in srgb, var(--brand) 11%, transparent);
+  --gutter: clamp(22px, 3vw, 54px);
+  --nav-size: 222px;
+  --ease-out: cubic-bezier(.2,.75,.3,1);
+  --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+  --radius: 10px;
+  --control: 7px;
 }
-
-@layer base {
-  body {
-    font-family: ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-    font-feature-settings: "cv02", "cv03", "cv04", "cv11";
-  }
-
-  code, pre, kbd, .font-mono {
-    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-    font-variant-numeric: tabular-nums;
-  }
-
-  summary {
-    cursor: pointer;
-  }
+:root[data-theme=light] {
+  color-scheme: light;
+  --bg: #fafbfc;
+  --rail: #f2f4f8;
+  --panel: #fff;
+  --field: #f6f8fb;
+  --raised: #eff1f5;
+  --hover: #e8ebf0;
+  --hair: #e9ebef;
+  --line: #dfe2e8;
+  --edge: #c7ccd5;
+  --ink: #1b1d23;
+  --secondary: #3e424c;
+  --muted: #555c6a;
+  --quiet: #5d6575;
+  --brand: #245bcc;
+  --positive: #087559;
+  --warning: #87530a;
+  --error: #ba2c40;
 }
-
-.tabular-mono {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  font-variant-numeric: tabular-nums;
+/* Shared Tailwind tokens for the domain templates (including opacity variants). */
+.beam-app {
+  --color-white: var(--panel);
+  --color-slate-50: var(--field);
+  --color-slate-100: var(--raised);
+  --color-slate-200: var(--line);
+  --color-slate-300: var(--edge);
+  --color-slate-400: var(--quiet);
+  --color-slate-500: var(--quiet);
+  --color-slate-600: var(--muted);
+  --color-slate-700: var(--secondary);
+  --color-slate-800: var(--secondary);
+  --color-slate-900: var(--ink);
+  --color-slate-950: var(--ink);
+  --color-sky-50: color-mix(in srgb, var(--brand) 7%, var(--panel));
+  --color-sky-100: color-mix(in srgb, var(--brand) 13%, var(--panel));
+  --color-sky-200: var(--color-sky-300);
+  --color-sky-300: color-mix(in srgb, var(--brand) 32%, var(--panel));
+  --color-sky-800: var(--brand);
+  --color-sky-900: var(--brand);
+  --color-sky-950: var(--brand);
+  --color-emerald-50: color-mix(in srgb, var(--positive) 7%, var(--panel));
+  --color-emerald-100: color-mix(in srgb, var(--positive) 13%, var(--panel));
+  --color-emerald-300: color-mix(in srgb, var(--positive) 28%, var(--panel));
+  --color-emerald-700: var(--positive);
+  --color-emerald-800: var(--positive);
+  --color-emerald-900: var(--positive);
+  --color-emerald-950: var(--positive);
+  --color-amber-50: color-mix(in srgb, var(--warning) 7%, var(--panel));
+  --color-amber-100: color-mix(in srgb, var(--warning) 13%, var(--panel));
+  --color-amber-200: var(--color-amber-300);
+  --color-amber-300: color-mix(in srgb, var(--warning) 28%, var(--panel));
+  --color-amber-700: var(--warning);
+  --color-amber-800: var(--warning);
+  --color-amber-900: var(--warning);
+  --color-amber-950: var(--warning);
+  --color-rose-50: color-mix(in srgb, var(--error) 7%, var(--panel));
+  --color-rose-100: color-mix(in srgb, var(--error) 13%, var(--panel));
+  --color-rose-200: var(--color-rose-300);
+  --color-rose-300: color-mix(in srgb, var(--error) 30%, var(--panel));
+  --color-rose-700: var(--error);
+  --color-rose-800: var(--error);
+  --color-rose-900: var(--error);
+  --color-rose-950: var(--error);
+  --radius-xl: var(--radius);
+  --text-xs: .8125rem;
+  --text-sm: .875rem;
+  --shadow-xs: none;
+  --font-mono: var(--mono);
+  --font-sans: var(--sans);
+  min-height: 100dvh;
 }
-
+body { background: var(--bg); color: var(--ink); font: 14px/1.5 var(--sans); letter-spacing: -.01em; overflow-wrap: anywhere; -webkit-font-smoothing: antialiased }
+::selection { background: color-mix(in srgb, var(--brand) 28%, transparent) }
+html { scroll-padding-top: 72px; accent-color: var(--brand-fill); scrollbar-color: var(--edge) transparent }
+:where(code, pre, .tabular-mono) { font-family: var(--mono); letter-spacing: normal; font-variant-numeric: tabular-nums }
+:where(button, a, summary) { transition: background-color 120ms, border-color 120ms, color 120ms }
+:where(button:enabled, summary, select:enabled, input[type=checkbox]:enabled) { cursor: pointer }
+:where(button, input, select, textarea):disabled { cursor: not-allowed; opacity: .58 }
+:where(input,select,textarea) { max-width: 100%; min-width: 0 }
+:where(input, textarea)::placeholder { color: var(--quiet); opacity: 1 }
+:where(input[type=checkbox]) { width: 15px; height: 15px; flex: none }
+:where(a, button, summary, [tabindex], input, select, textarea):focus-visible { outline: 2px solid var(--brand); outline-offset: 3px }
+:where(a, button, summary, [tabindex]) { -webkit-tap-highlight-color: transparent }
+:where(input, select, button, textarea) { font: inherit }
+.glyph { width: 17px; height: 17px; flex: none }
+.beam-mark { width: 27px; height: 27px; color: var(--brand) }
 .beam-field {
-  width: 100%;
-  border-radius: 0.375rem;
-  border: 1px solid rgb(203 213 225);
-  background-color: rgb(255 255 255);
-  padding: 0.5rem 0.75rem;
-  font-size: 0.875rem;
-  line-height: 1.25rem;
-  color: rgb(15 23 42);
-  transition: border-color 140ms ease, box-shadow 140ms ease;
+  width: 100%; padding: 8px 10px; min-height: 36px; line-height: 1.4;
+  background: var(--field); border: 1px solid var(--line); border-radius: var(--control);
+  color: var(--ink); font-size: 13px; transition: border-color 130ms, box-shadow 130ms;
 }
-
-.beam-field:focus,
-.beam-field:focus-visible {
-  outline: 2px solid transparent;
-  outline-offset: 2px;
-  border-color: rgb(15 23 42);
-  box-shadow: 0 0 0 2px rgb(15 23 42 / 0.22);
+.beam-field-mono { font-family: var(--mono); font-size: 12px; line-height: 1.55 }
+.beam-field:enabled:hover { border-color: var(--edge) }
+.beam-field:focus { outline: 2px solid transparent; border-color: var(--brand); box-shadow: 0 0 0 3px var(--tint) }
+.beam-field[aria-invalid=true] { border-color: var(--error) }
+.btn, .icon-button, .text-link {
+  display: inline-flex; justify-content: center; align-items: center; gap: 7px;
+  font-size: 13px; line-height: 1.3; font-weight: 520; border-radius: var(--control);
 }
-
-.beam-field[aria-invalid="true"] {
-  border-color: rgb(225 29 72);
+.btn { min-height: 36px; padding: 7px 12px; border: 1px solid transparent; transition: background-color 120ms, border-color 120ms, transform 100ms var(--ease-out) }
+.btn:active:not(:disabled) { transform: scale(.98) }
+.btn .glyph { width: 15px; height: 15px }
+.btn-primary, .beam-app :is(a,button).text-white { background: var(--brand-fill); color: white; border-color: #ffffff17; box-shadow: inset 0 1px #ffffff12, 0 1px 2px #0001 }
+.btn-primary:not(:disabled):hover, .beam-app :is(a,button).text-white:hover { background: var(--brand-hover) }
+.btn-secondary { color: var(--secondary); border-color: var(--line); background: var(--panel) }
+.btn-secondary:not(:disabled):hover { background: var(--raised); color: var(--ink); border-color: var(--edge) }
+.btn-danger { color: var(--error); border-color: var(--color-rose-300); background: var(--color-rose-50) }
+.btn-danger:enabled:hover { background: var(--color-rose-100) }
+.icon-button { width: 32px; height: 32px; color: var(--muted); flex: none }
+.icon-button:hover { color: var(--ink); background: var(--raised) }
+.text-link { color: var(--muted) }
+.text-link:hover { color: var(--brand) }
+.status-tag, .risk-tag {
+  --tone: var(--muted);
+  display: inline-flex; align-items: center; gap: 6px; font: 500 12px/1.5 var(--sans);
+  letter-spacing: 0; color: var(--tone); border-radius: 5px; padding: 2px 7px;
+  background: color-mix(in srgb, var(--tone) 10%, transparent);
 }
-
-.beam-field[aria-invalid="true"]:focus,
-.beam-field[aria-invalid="true"]:focus-visible {
-  border-color: rgb(190 18 60);
-  box-shadow: 0 0 0 2px rgb(225 29 72 / 0.22);
+.status-tag::before, .risk-tag::before, .signal { content: ''; display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: currentColor; flex: none }
+.signal { color: var(--positive); box-shadow: 0 0 0 3px color-mix(in srgb,var(--positive) 10%,transparent) }
+[data-tone=ok] { --tone: var(--positive) }
+[data-tone=info] { --tone: var(--brand) }
+[data-tone=danger], [data-risk-category=critical] { --tone: var(--error) }
+[data-tone=warn], [data-risk-category=complex] { --tone: var(--warning) }
+.page-heading, .page-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px }
+.page-heading { justify-content: space-between; margin: 0 0 24px; gap: 14px }
+.page-heading > :first-child { min-width: 0; flex: 1 1 300px }
+h1 { font-size: clamp(23px,2.3vw,28px); letter-spacing: -.037em; font-weight: 640; line-height: 1.26; text-wrap: pretty }
+h2 { font-size: 15px; font-weight: 590; letter-spacing: -.02em }
+.page-description { color: var(--muted); margin-top: 6px; font-size: 14px; line-height: 1.55 }
+.panel { min-width: 0; border-radius: var(--radius); background: var(--panel); border: 1px solid var(--line) }
+.panel-header { padding: 15px 18px; border-bottom: 1px solid var(--hair); background: color-mix(in srgb, var(--field) 55%, transparent); border-radius: var(--radius) var(--radius) 0 0 }
+.panel-header p { margin-top: 4px; font-size: 13px; line-height: 1.55 }
+.panel-body { padding: 18px }
+.panel-body > :is(.panel, section) { min-width: 0 }
+#main-content table { font-variant-numeric: tabular-nums }
+#main-content th { color: var(--muted); font-size: 12px; font-weight: 560; letter-spacing: 0; text-transform: none }
+#main-content :is(td,th) { text-align: left }
+#main-content tr:has(td):hover { background-color: color-mix(in srgb,var(--raised) 62%,transparent) }
+.beam-app :is(.bg-slate-950,.bg-slate-900).text-slate-100 { background: #111318; color: #e2e7ef }
+.drawer-backdrop, #publish-pr-modal-backdrop { background: #07090e99 }
+.beam-modal-panel { max-height: calc(100dvh - 32px); overflow: auto }
+.beam-modal-panel, .beam-drawer-panel {
+  transition: opacity 160ms var(--ease-out), transform 160ms var(--ease-out);
+  @starting-style { opacity: 0; transform: translateY(4px) }
 }
-
-.beam-field:disabled {
-  background-color: rgb(248 250 252);
-  color: rgb(100 116 139);
-  cursor: not-allowed;
+.dag-canvas { max-height: 68vh; overflow: auto; background-image: radial-gradient(var(--edge) .85px, transparent 1px); background-size: 18px 18px; scrollbar-gutter: stable }
+.phx-click-loading, .phx-submit-loading { opacity: .72; cursor: wait }
+@media (max-width: 760px) {
+  :root { --gutter: 17px }
+  .page-heading { margin-bottom: 18px }
+  .panel-header, .panel-body { padding: 14px }
+  .beam-app :is(input, textarea, select):not([type=checkbox]) { font-size: 16px }
+  .btn { min-height: 42px }
+  .icon-button, .app-bar .search-trigger { min-width: 42px; min-height: 42px }
+  .beam-field { min-height: 44px }
+  .beam-app :is(.segment a, .graph-tools button, .copy-sha, .monitor-link, .text-link) { min-height: 38px }
+  .beam-app .copy-sha { min-width: 36px }
+  .beam-app .graph-tools button { min-width: 40px }
 }
-
-.beam-field-mono {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  font-size: 0.75rem;
-  line-height: 1.35rem;
-}
-
-/* Modal & Drawer Enter Polish (@starting-style — never animate from scale(0)) */
-.beam-modal-panel {
-  opacity: 1;
-  transform: scale(1);
-  transform-origin: center;
-  transition: opacity 200ms var(--ease-out), transform 200ms var(--ease-out);
-
-  @starting-style {
-    opacity: 0;
-    transform: scale(0.97);
-  }
-}
-
-.beam-drawer-panel {
-  opacity: 1;
-  transform: scale(1);
-  transform-origin: right center;
-  transition: opacity 200ms var(--ease-out), transform 200ms var(--ease-out);
-
-  @starting-style {
-    opacity: 0;
-    transform: scale(0.97);
-  }
-}
-
-.dag-canvas {
-  max-height: 68vh;
-  overflow: auto;
-  background-image: radial-gradient(rgb(203 213 225 / 0.7) 1px, transparent 1px);
-  background-size: 18px 18px;
-  scrollbar-gutter: stable;
-}
-
-.phx-click-loading,
-.phx-submit-loading {
-  opacity: 0.72;
-  cursor: wait;
-}
-
 @media (prefers-reduced-motion: reduce) {
-  html {
-    scroll-behavior: auto;
-  }
-
-  .beam-modal-panel,
-  .beam-drawer-panel {
-    transform: none;
-    transition: opacity 120ms ease;
-
-    @starting-style {
-      opacity: 0;
-      transform: none;
-    }
-  }
-
-  *,
-  *::before,
-  *::after {
-    animation-duration: 0.01ms !important;
-    animation-iteration-count: 1 !important;
-    transition-property: opacity, color, background-color, border-color, box-shadow !important;
-    transition-duration: 120ms !important;
-  }
+  *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; scroll-behavior: auto !important }
 }

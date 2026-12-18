@@ -1,0 +1,220 @@
+<section aria-label="Environment preflight diagnostics" class="mb-6">
+  <details
+    id="preflight-diagnostics-details"
+    open={@preflight_expanded?}
+    class="rounded-xl border border-slate-200 bg-white shadow-xs"
+  >
+    <summary
+      id="preflight-status-bar"
+      phx-click="toggle_preflight_details"
+      class="cursor-pointer flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-xs focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900"
+    >
+      <div class="flex flex-wrap items-center gap-2">
+        <span class="font-semibold text-slate-950">Environment</span>
+        <.status_badge tone={status_tone(@preflight.git.status)}>
+          Git: {git_status_label(@preflight.git.status)}
+        </.status_badge>
+        <.status_badge tone={status_tone(@preflight.kiro.status)}>
+          Kiro ACP: {kiro_status_label(@preflight.kiro.status)}
+        </.status_badge>
+        <.status_badge tone={status_tone(@preflight.sandbox.status)}>
+          Sandbox: {sandbox_status_label(@preflight.sandbox.status)}
+        </.status_badge>
+        <span class="hidden font-mono text-[11px] text-slate-600 sm:inline tabular-nums">
+          {length(@preapproved_checks)} checks · {length(@permitted_connectors)} connectors
+        </span>
+      </div>
+      <span class="inline-flex items-center gap-1.5 font-medium text-slate-600">
+        {if @preflight_expanded?, do: "Hide details", else: "Show details"} <.icon name={:down} />
+      </span>
+    </summary>
+
+    <div class="border-t border-slate-200 bg-slate-50/50 p-4">
+      <div class="grid gap-4 md:grid-cols-2">
+        <.card>
+          <:header>
+            <div class="flex items-center justify-between gap-2">
+              <h2 class="text-sm font-semibold text-slate-900">Git &amp; Worktrees</h2>
+              <.status_badge tone={status_tone(@preflight.git.status)}>
+                {git_status_label(@preflight.git.status)}
+              </.status_badge>
+            </div>
+          </:header>
+          <p class="text-sm text-slate-700">{@preflight.git.message}</p>
+          <p
+            :if={@preflight.git.executable}
+            class="mt-2 break-all font-mono text-xs text-slate-600"
+          >
+            {@preflight.git.executable}
+          </p>
+        </.card>
+
+        <.card>
+          <:header>
+            <div class="flex items-center justify-between gap-2">
+              <h2 class="text-sm font-semibold text-slate-900">Kiro ACP Runtime</h2>
+              <.status_badge tone={status_tone(@preflight.kiro.status)}>
+                {kiro_status_label(@preflight.kiro.status)}
+              </.status_badge>
+            </div>
+          </:header>
+          <p class="text-sm text-slate-700">{@preflight.kiro.message}</p>
+          <dl
+            id="kiro-acp-preflight-details"
+            class="mt-3 grid grid-cols-2 gap-2.5 border-t border-slate-100 pt-2.5 text-xs"
+          >
+            <div>
+              <dt class="font-medium text-slate-600">Version / Auth</dt>
+              <dd class="mt-0.5 font-mono text-slate-900">
+                {@preflight.kiro.version || "n/a"} · {format_auth_status(
+                  @preflight.kiro[:auth_status]
+                )}
+              </dd>
+            </div>
+            <div>
+              <dt class="font-medium text-slate-600">ACP Protocol</dt>
+              <dd class="mt-0.5 font-mono text-slate-900">
+                {format_protocol_version(@preflight.kiro[:protocol_version], @preflight_probing?)}
+              </dd>
+            </div>
+            <div>
+              <dt class="font-medium text-slate-600">Advertised Models</dt>
+              <dd class="mt-0.5 font-mono text-slate-900">
+                <%= if (@preflight.kiro[:models] || []) != [] do %>
+                  {Enum.join(@preflight.kiro.models, ", ")}
+                <% else %>
+                  {if @preflight_probing?, do: "Probing ACP session…", else: "None advertised"}
+                <% end %>
+              </dd>
+            </div>
+            <div>
+              <dt class="font-medium text-slate-600">Advertised Efforts</dt>
+              <dd class="mt-0.5 font-mono text-slate-900">
+                <%= if (@preflight.kiro[:efforts] || []) != [] do %>
+                  {Enum.join(@preflight.kiro.efforts, ", ")}
+                <% else %>
+                  {if @preflight_probing?, do: "Probing ACP session…", else: "Default only"}
+                <% end %>
+              </dd>
+            </div>
+          </dl>
+          <p class="mt-2 font-mono text-[11px] text-slate-600">
+            Adapter: {RunComponents.format_adapter_name(@preflight.kiro.adapter)} · Zero secrets stored or printed
+          </p>
+        </.card>
+
+        <.card class="md:col-span-2">
+          <:header>
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <h2 class="text-sm font-semibold text-slate-900">Linux Sandbox Worker</h2>
+              <.status_badge tone={status_tone(@preflight.sandbox.status)}>
+                {sandbox_status_label(@preflight.sandbox.status)}
+              </.status_badge>
+            </div>
+          </:header>
+
+          <div
+            :if={@preflight.sandbox.status == :blocked_fail_closed}
+            id="sandbox-fail-closed-notice"
+            class="mb-3 rounded-lg border border-rose-300 bg-rose-50 px-3.5 py-2.5 text-sm text-rose-950"
+          >
+            <div class="font-semibold">Blocked — Fail-Closed (No Linux Worker)</div>
+            <p class="mt-0.5 text-xs text-rose-900">
+              Offline project tests require a verified Linux ExSandbox + Bubblewrap + cgroup v2 worker. Direct host execution on macOS is structurally prohibited with zero override toggle.
+            </p>
+          </div>
+
+          <p class="text-sm text-slate-700">{@preflight.sandbox.message}</p>
+
+          <dl class="mt-3 grid grid-cols-1 gap-3 border-t border-slate-100 pt-3 text-xs sm:grid-cols-4">
+            <div>
+              <dt class="font-medium text-slate-600">Default Profile</dt>
+              <dd class="mt-0.5 font-mono text-slate-900">{@preflight.sandbox.profile}</dd>
+            </div>
+            <div>
+              <dt class="font-medium text-slate-600">Host Fallback</dt>
+              <dd class="mt-0.5 font-mono font-semibold text-rose-800">
+                Prohibited (fail-closed)
+              </dd>
+            </div>
+            <div>
+              <dt class="font-medium text-slate-600">Host OS / ExSandbox</dt>
+              <dd class="mt-0.5 font-mono text-slate-900">
+                {@preflight.host_os} · v{@preflight.sandbox.ex_sandbox_version || "n/a"}
+              </dd>
+            </div>
+            <div>
+              <dt class="font-medium text-slate-600">Environment Digest</dt>
+              <dd class="mt-1">
+                <RunComponents.sha_badge
+                  id="preflight-env-digest-sha"
+                  sha={@preflight.environment_digest}
+                />
+              </dd>
+            </div>
+          </dl>
+        </.card>
+
+        <.card>
+          <:header>
+            <div class="flex items-center justify-between">
+              <h2 class="text-sm font-semibold text-slate-900">Preapproved Offline Checks</h2>
+              <span class="font-mono text-xs text-slate-600 tabular-nums">
+                {length(@preapproved_checks)}
+              </span>
+            </div>
+          </:header>
+          <%= if @preapproved_checks == [] do %>
+            <p class="text-sm text-slate-600">No preapproved offline checks registered yet.</p>
+          <% else %>
+            <ul class="space-y-2 text-sm text-slate-700">
+              <li
+                :for={check <- @preapproved_checks}
+                class="flex items-center justify-between gap-2 rounded-md border border-slate-100 bg-slate-50 px-2.5 py-1.5"
+              >
+                <div class="min-w-0">
+                  <span class="font-mono text-xs font-semibold text-slate-900">{check.name}</span>
+                  <span :if={check[:project]} class="ml-1.5 text-xs text-slate-600">
+                    ({check.project})
+                  </span>
+                </div>
+                <.status_badge tone={:neutral}>{check.runner_profile}</.status_badge>
+              </li>
+            </ul>
+          <% end %>
+        </.card>
+
+        <.card>
+          <:header>
+            <div class="flex items-center justify-between">
+              <h2 class="text-sm font-semibold text-slate-900">Permitted Read-Only Connectors</h2>
+              <span class="font-mono text-xs text-slate-600 tabular-nums">
+                {length(@permitted_connectors)}
+              </span>
+            </div>
+          </:header>
+          <%= if @permitted_connectors == [] do %>
+            <p class="text-sm text-slate-600">
+              No read-only connectors enabled (safe default — unchecked on New Run).
+            </p>
+          <% else %>
+            <ul class="space-y-2 text-sm text-slate-700">
+              <li
+                :for={conn <- @permitted_connectors}
+                class="flex items-center justify-between gap-2 rounded-md border border-slate-100 bg-slate-50 px-2.5 py-1.5"
+              >
+                <div class="min-w-0">
+                  <span class="font-mono text-xs font-semibold text-slate-900">{conn.connector}</span>
+                  <span :if={conn[:project]} class="ml-1.5 text-xs text-slate-600">
+                    ({conn.project})
+                  </span>
+                </div>
+                <.status_badge tone={:info}>{conn.scope}</.status_badge>
+              </li>
+            </ul>
+          <% end %>
+        </.card>
+      </div>
+    </div>
+  </details>
+</section>

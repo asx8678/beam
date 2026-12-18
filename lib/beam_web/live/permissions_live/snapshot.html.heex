@@ -1,0 +1,115 @@
+<%!-- Attach Approved Local Snapshot Form (shown on Deny / Expiry / Failed Fetch / Blocked remediation) --%>
+<section
+  :if={@snapshot_target_run_id}
+  id="attach-snapshot-panel"
+  phx-hook="ScrollIntoView"
+  data-scroll-trigger={@snapshot_scroll_trigger}
+>
+  <.card class="border-sky-300 bg-sky-50/30">
+    <:header>
+      <div class="flex items-center justify-between gap-2">
+        <div>
+          <h2 class="text-sm font-semibold text-slate-950">
+            Attach Approved Local Snapshot
+          </h2>
+          <p class="text-xs text-slate-600">
+            Supply a sanitized local fixture for run
+            <span class="font-mono text-slate-900">{short_id(@snapshot_target_run_id)}</span>
+            without broadening external access.
+          </p>
+        </div>
+        <.button
+          id="close-snapshot-panel-btn"
+          variant={:secondary}
+          phx-click="close_snapshot_form"
+          class="px-2.5 py-1 text-xs"
+        >
+          Close
+        </.button>
+      </div>
+    </:header>
+
+    <form
+      id="attach-snapshot-form"
+      phx-change="update_snapshot_form"
+      phx-submit="attach_snapshot"
+      class="grid gap-3 sm:grid-cols-2"
+    >
+      <input type="hidden" name="run_id" value={@snapshot_target_run_id} />
+      <input type="hidden" name="request_id" value={@snapshot_request_id} />
+
+      <div>
+        <label for="snapshot-name" class="block text-xs font-medium text-slate-700">
+          Snapshot name
+        </label>
+        <input
+          id="snapshot-name"
+          type="text"
+          name="name"
+          value={@snapshot_form["name"]}
+          placeholder="sanitized_order_snapshot"
+          phx-debounce="200"
+          data-autofocus
+          required
+          class="beam-field mt-1"
+        />
+      </div>
+
+      <div>
+        <label for="snapshot-path" class="block text-xs font-medium text-slate-700">
+          Local file path
+        </label>
+        <input
+          id="snapshot-path"
+          type="text"
+          name="path"
+          value={@snapshot_form["path"]}
+          placeholder="/snapshots/checkout_order.json"
+          phx-debounce="200"
+          required
+          class="beam-field beam-field-mono mt-1"
+        />
+      </div>
+
+      <div>
+        <label for="snapshot-sha256" class="block text-xs font-medium text-slate-700">
+          SHA-256 digest (optional)
+        </label>
+        <input
+          id="snapshot-sha256"
+          type="text"
+          name="sha256"
+          value={@snapshot_form["sha256"]}
+          placeholder="64-character lowercase hex"
+          phx-debounce="200"
+          class="beam-field beam-field-mono mt-1"
+        />
+      </div>
+
+      <div>
+        <label for="snapshot-notes" class="block text-xs font-medium text-slate-700">
+          Notes (optional)
+        </label>
+        <input
+          id="snapshot-notes"
+          type="text"
+          name="notes"
+          value={@snapshot_form["notes"]}
+          placeholder="Sanitized staging fixture"
+          phx-debounce="200"
+          class="beam-field mt-1"
+        />
+      </div>
+
+      <div class="flex items-center gap-2 pt-1 sm:col-span-2">
+        <.button
+          type="submit"
+          id="submit-attach-snapshot-btn"
+          phx-disable-with="Attaching..."
+        >
+          Attach Snapshot
+        </.button>
+      </div>
+    </form>
+  </.card>
+</section>

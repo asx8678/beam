@@ -12,7 +12,8 @@ defmodule Beam do
   `:connector_source`, or `:git_publisher`).
   """
   @spec adapter(atom()) :: module()
-  def adapter(key) when key in [:acp_client, :sandbox_runner, :connector_source, :git_publisher] do
+  def adapter(key)
+      when key in [:acp_client, :sandbox_runner, :connector_source, :git_publisher] do
     Application.fetch_env!(:beam, key)
   end
 end

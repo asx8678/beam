@@ -1,0 +1,113 @@
+<%!-- Explicit Draft PR Confirmation Modal (FocusModal + .beam-modal-panel) --%>
+<div
+  :if={@show_publish_modal}
+  id="publish-pr-modal"
+  phx-hook="FocusModal"
+  data-close-event="close_publish_modal"
+  role="dialog"
+  aria-modal="true"
+  aria-labelledby="publish-pr-modal-title"
+  class="fixed inset-0 z-50 flex items-center justify-center p-4"
+>
+  <div
+    id="publish-pr-modal-backdrop"
+    phx-click="close_publish_modal"
+    class="fixed inset-0 bg-slate-950/50"
+    aria-hidden="true"
+  />
+
+  <div class="beam-modal-panel relative z-10 w-full max-w-xl rounded-xl border border-slate-200 bg-white p-6 shadow-xl">
+    <div class="flex items-start justify-between gap-3">
+      <div>
+        <h3 id="publish-pr-modal-title" class="text-base font-semibold text-slate-950">
+          Authorize Draft PR Publication
+        </h3>
+        <p class="mt-1 text-xs text-slate-600">
+          This separate confirmation binds publication to the exact Draft PR title, candidate commit, verification digest, target branch, and request ID below.
+        </p>
+      </div>
+      <button
+        id="publish-pr-modal-close-btn"
+        type="button"
+        data-modal-close
+        phx-click="close_publish_modal"
+        aria-label="Close modal"
+        class="rounded-md p-1 text-slate-600 transition-[background-color,color] duration-150 hover:bg-slate-100 hover:text-slate-950 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900"
+      >
+        <svg
+          class="h-4 w-4"
+          viewBox="0 0 16 16"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2"
+          aria-hidden="true"
+        >
+          <path stroke-linecap="round" d="M4 4l8 8M12 4l-8 8" />
+        </svg>
+      </button>
+    </div>
+
+    <dl class="mt-4 space-y-2.5 rounded-lg border border-slate-200 bg-slate-50 p-3.5 text-xs">
+      <div>
+        <dt class="font-medium text-slate-600">Draft PR Title</dt>
+        <dd
+          id="publish-pr-modal-pr-title"
+          class="mt-0.5 break-words text-sm font-semibold text-slate-950"
+        >
+          {non_blank(@pr_title) || "—"}
+        </dd>
+      </div>
+      <div>
+        <dt class="font-medium text-slate-600">Run ID</dt>
+        <dd class="font-mono text-slate-900">{@run.id}</dd>
+      </div>
+      <div>
+        <dt class="font-medium text-slate-600">Candidate Commit SHA</dt>
+        <dd class="select-all break-all font-mono text-slate-900">
+          {@run.candidate_commit_sha}
+        </dd>
+      </div>
+      <div>
+        <dt class="font-medium text-slate-600">Composite Binding Digest</dt>
+        <dd class="select-all break-all font-mono text-slate-900">
+          {@composite_binding_digest || "—"}
+        </dd>
+      </div>
+      <div>
+        <dt class="font-medium text-slate-600">Target Branch &rarr; Base Branch</dt>
+        <dd class="break-all font-mono text-slate-900">
+          {@target_branch} &rarr; {@base_branch}
+        </dd>
+      </div>
+      <div>
+        <dt class="font-medium text-slate-600">Request ID (Idempotent Dedup)</dt>
+        <dd class="break-all font-mono text-slate-700">{@publish_pr_request_id}</dd>
+      </div>
+    </dl>
+
+    <div class="mt-5 flex items-center justify-end gap-2">
+      <.button
+        id="publish-pr-modal-cancel-btn"
+        variant={:secondary}
+        phx-click="close_publish_modal"
+        data-autofocus
+      >
+        Cancel
+      </.button>
+      <.button
+        id="confirm-publish-draft-pr-btn"
+        phx-click="confirm_publish_draft_pr"
+        phx-disable-with="Publishing..."
+        phx-value-run_id={@run.id}
+        phx-value-candidate_commit_sha={@run.candidate_commit_sha || ""}
+        phx-value-composite_binding_digest={@composite_binding_digest || ""}
+        phx-value-target_branch={@target_branch}
+        phx-value-base_branch={@base_branch}
+        phx-value-title={@pr_title}
+        phx-value-request_id={@publish_pr_request_id}
+      >
+        Confirm &amp; Publish Draft PR
+      </.button>
+    </div>
+  </div>
+</div>

@@ -1,33 +1,97 @@
 defmodule Beam.RecoveryBoot do
   @moduledoc """
-  Transient boot task (`IMPLEMENTATION_PLAN.md` §2.1, §2.2, M4/M6/M8) that runs
-  before `BeamWeb.Endpoint` starts:
+  Synchronous OTP boot barrier (`GenServer`, `IMPLEMENTATION_PLAN.md` §2.1, §2.2,
+  M4/M6/M8) started strictly BEFORE `BeamWeb.Endpoint`:
 
-  1. Executes `Beam.Recovery.Reconciler.reconcile_all/1` to refresh
-     `'active_run_slot'`, release stale worker slot locks, reconcile crashed
-     worktrees, reconcile `'uncertain_reconciling'` Opus turns, reconcile
-     durable connector fetch receipts, and reconcile accepted PRs.
+  1. Executes `Beam.Recovery.Reconciler.reconcile_all/1` synchronously inside
+     `init/1` to refresh `'active_run_slot'`, release stale worker slot locks,
+     reconcile crashed worktrees, reconcile `'uncertain_reconciling'` /
+     orphaned `'reserved'` Opus turns, reconcile durable connector fetch
+     receipts, and reconcile accepted PRs.
   2. Boots a `Beam.Runs.RunServer` via `Beam.RunSupervisor.ensure_started/2`
      for every active non-terminal run and notifies recovery cleanly.
+  3. Signals `Beam.Scheduler.enable_ticks/1` only AFTER reconciliation and
+     run-server boot finish.
+  4. Fails OTP boot (`{:stop, reason}`) if reconciliation returns `{:error, reason}`
+     so `BeamWeb.Endpoint` never serves traffic over unreconciled state.
   """
+
+  use GenServer
 
   require Logger
 
   alias Beam.Recovery.Reconciler
+  alias Beam.Repo
   alias Beam.RunSupervisor
   alias Beam.Runs.RunServer
+  alias Beam.Scheduler
+  alias Beam.Schemas.Validations
 
   @doc """
-  Returns a transient OTP `Task` child specification for `Beam.Application`.
+  Starts `Beam.RecoveryBoot`, executing recovery synchronously in `init/1`.
+  """
+  @spec start_link(keyword()) :: GenServer.on_start()
+  def start_link(opts \\ []) when is_list(opts) do
+    name = Keyword.get(opts, :name, __MODULE__)
+    gen_opts = if name, do: [name: name], else: []
+    GenServer.start_link(__MODULE__, opts, gen_opts)
+  end
+
+  @doc """
+  Returns a synchronous `GenServer` child specification for `Beam.Application`.
   """
   @spec child_spec(keyword()) :: Supervisor.child_spec()
   def child_spec(opts \\ []) when is_list(opts) do
     %{
       id: Keyword.get(opts, :id, __MODULE__),
-      start: {Task, :start_link, [fn -> run(opts) end]},
-      restart: :transient,
+      start: {__MODULE__, :start_link, [opts]},
+      restart: :permanent,
       type: :worker
     }
+  end
+
+  @doc """
+  Returns the completed boot reconciliation summary from a running `RecoveryBoot`.
+  """
+  @spec status(GenServer.server()) :: map()
+  def status(server \\ __MODULE__) do
+    GenServer.call(server, :status)
+  end
+
+  @impl true
+  def init(opts) do
+    repo = Keyword.get(opts, :repo, Repo)
+    dynamic_repo = Keyword.get(opts, :dynamic_repo)
+
+    if is_pid(dynamic_repo) do
+      repo.put_dynamic_repo(dynamic_repo)
+    end
+
+    case run(opts) do
+      {:ok, result} ->
+        if Keyword.get(opts, :enable_scheduler_ticks, true) do
+          signal_scheduler_ready(opts)
+        end
+
+        {:ok,
+         %{
+           status: :ready,
+           result: result,
+           completed_at: Validations.utc_now_usec()
+         }}
+
+      {:error, reason} ->
+        Logger.error(
+          "RecoveryBoot failed during synchronous boot reconciliation: #{inspect(reason)}"
+        )
+
+        {:stop, reason}
+    end
+  end
+
+  @impl true
+  def handle_call(:status, _from, state) do
+    {:reply, state, state}
   end
 
   @doc """
@@ -36,19 +100,59 @@ defmodule Beam.RecoveryBoot do
   """
   @spec run(keyword()) :: {:ok, map()} | {:error, term()}
   def run(opts \\ []) when is_list(opts) do
-    boot_runs? = Keyword.get(opts, :boot_runs, true)
+    repo = Keyword.get(opts, :repo, Repo)
+    dynamic_repo = Keyword.get(opts, :dynamic_repo)
 
-    with {:ok, summary} <- Reconciler.reconcile_all(opts) do
-      booted =
-        if boot_runs? do
-          boot_active_runs(summary.active_run_ids, opts)
-        else
-          []
-        end
+    with_optional_dynamic_repo(repo, dynamic_repo, fn ->
+      boot_runs? = Keyword.get(opts, :boot_runs, true)
+      reconcile_fn = Keyword.get(opts, :reconcile_fn, &Reconciler.reconcile_all/1)
 
-      {:ok, %{reconcile: summary, booted_runs: booted}}
+      with {:ok, summary} <- reconcile_fn.(opts) do
+        Beam.ACP.Tracker.recover(repo)
+        booted =
+          if boot_runs? do
+            boot_active_runs(summary.active_run_ids, opts)
+          else
+            []
+          end
+
+        {:ok, %{reconcile: summary, booted_runs: booted}}
+      end
+    end)
+  end
+
+  defp with_optional_dynamic_repo(_repo, nil, fun), do: fun.()
+
+  defp with_optional_dynamic_repo(repo, dynamic_pid, fun) when is_pid(dynamic_pid) do
+    prev = repo.get_dynamic_repo()
+    repo.put_dynamic_repo(dynamic_pid)
+
+    try do
+      fun.()
+    after
+      repo.put_dynamic_repo(prev)
     end
   end
+
+  defp signal_scheduler_ready(opts) do
+    case Keyword.get(opts, :enable_ticks_fn) do
+      fun when is_function(fun, 0) ->
+        fun.()
+
+      _ ->
+        scheduler = Keyword.get(opts, :scheduler, Scheduler)
+
+        if scheduler_alive?(scheduler) do
+          Scheduler.enable_ticks(scheduler)
+        else
+          :ok
+        end
+    end
+  end
+
+  defp scheduler_alive?(pid) when is_pid(pid), do: Process.alive?(pid)
+  defp scheduler_alive?(name) when is_atom(name), do: not is_nil(Process.whereis(name))
+  defp scheduler_alive?(_), do: false
 
   defp boot_active_runs(run_ids, opts) do
     ensure_started_fn = Keyword.get(opts, :ensure_started_fn)
@@ -77,7 +181,10 @@ defmodule Beam.RecoveryBoot do
         RunSupervisor.ensure_started(run_id, opts)
       catch
         :exit, reason ->
-          Logger.warning("RecoveryBoot failed to start RunServer for #{run_id}: #{inspect(reason)}")
+          Logger.warning(
+            "RecoveryBoot failed to start RunServer for #{run_id}: #{inspect(reason)}"
+          )
+
           {:error, reason}
       end
     else
